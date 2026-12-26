@@ -19,6 +19,7 @@ package final class Command: @unchecked Sendable {
     private var stdout = Data()
     private var stderr = Data()
     private var incomplete = [Int32: Data]()
+    private static let maximumLineBytes = 65_536
     private var stopped: Error?
     private var status: Int32?
     private var group: pid_t?
@@ -131,10 +132,14 @@ package final class Command: @unchecked Sendable {
             var buffer = incomplete.removeValue(forKey: fd) ?? Data()
             buffer.append(data)
             while let newline = buffer.firstIndex(of: 10) {
+                guard newline - buffer.startIndex <= Self.maximumLineBytes else {
+                    stop(EngineError.tooLarge)
+                    return
+                }
                 record(buffer[..<newline], isError: isError)
                 buffer.removeSubrange(...newline)
             }
-            if buffer.count > 65_536 { stop(EngineError.tooLarge) }
+            if buffer.count > Self.maximumLineBytes { stop(EngineError.tooLarge) }
             else { incomplete[fd] = buffer }
         } else if isError {
             appendDiagnostic(data)

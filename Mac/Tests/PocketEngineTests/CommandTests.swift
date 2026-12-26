@@ -37,25 +37,45 @@ struct CommandTests {
 
     @Test func drainsBothPipesWithoutLosingTheEndOfTheDocument() async throws {
         let script = """
-            import os
-            for i in range(128):
-                os.write(2, b'X' * 8192)
-                os.write(1, b'1' * 8192)
-            os.write(1, b'END')
+            i=0
+            while [ "$i" -lt 128 ]; do
+                printf '%08192d' 2 >&2
+                printf '%08192d' 1
+                i=$((i+1))
+            done
+            printf END
             """
-        let job = Command(executable: URL(fileURLWithPath: "/usr/bin/python3"),
-                          arguments: ["-I", "-c", script], timeout: 5)
+        let job = Command(executable: URL(fileURLWithPath: "/bin/sh"),
+                          arguments: ["-c", script], timeout: 5)
         let result = try await job.run()
         #expect(result.count == 1_048_579)
         #expect(result.suffix(3) == Data("END".utf8))
     }
 
     @Test func boundsIncompleteProgressLines() async {
-        let script = "import os; os.write(1, b'X' * 250000)"
         let (_, sink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let job = Command(executable: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-I", "-c", script],
+        let job = Command(executable: URL(fileURLWithPath: "/bin/dd"),
+                          arguments: ["if=/dev/zero", "bs=250000", "count=1"],
                           timeout: 4, lines: sink)
         await #expect(throws: EngineError.tooLarge) { try await job.run() }
+    }
+
+    @Test(arguments: [65_536, 65_537])
+    func boundsCompleteProgressLines(_ length: Int) async throws {
+        let folder = try TestFolder()
+        defer { withExtendedLifetime(folder) {} }
+        let file = folder.url.appendingPathComponent("progress")
+        let bytes = Data("S|".utf8) + Data(repeating: 65, count: length - 2) + Data([10])
+        try bytes.write(to: file)
+        let (_, sink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let job = Command(executable: URL(fileURLWithPath: "/bin/cat"), arguments: [file.path],
+                          timeout: 4, lines: sink)
+        if length > 65_536 {
+            await #expect(throws: EngineError.tooLarge) { try await job.run() }
+        } else {
+            let result = try await job.run()
+            #expect(result == bytes)
+        }
     }
 
     @Test func cancellingADownloadCleansItsPrivateFolderAndStopsHelpers() async throws {
