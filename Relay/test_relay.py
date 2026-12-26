@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from agent import Broker, BODY_LIMIT, PERIOD, parse, stale
-from sorter import Sorter, classify, choices, MAX_CLAUDE_CALLS, validate
+from sorter import Sorter, classify, choices, MAX_CLAUDE_CALLS, model_input, validate
 
 NOW = 1800000000
 SLOT = "a" * 32
@@ -108,6 +108,99 @@ class TestSort(unittest.TestCase):
         self.assertEqual(self.provider.call_count,MAX_CLAUDE_CALLS)
         self.sorter.resolve(work([item(5,text)]),NOW+91*PERIOD)
         self.assertEqual(self.provider.call_count,MAX_CLAUDE_CALLS+1)
+
+    def test_screen_controls_beat_artwork_avatars_and_old_people_hint(self):
+        cases = [
+            (["Up Next", "Play Next", "Queue", "Music"], "Music"),
+            (["Now Playing", "Lyrics", "Up Next"], "Music"),
+            (["Apple Music • Lyrics", "Verse"], "Music"),
+            (["Listen again", "Albums for you", "Podcasts"], "Music"),
+            (["Similar Artists", "Top Picks", "Radio"], "Music"),
+            (["Post", "… Views", "Quotes", "Reply"], "Social"),
+            (["Reposts • Likes • Bookmarks", "Views"], "Social"),
+            (["Music video", "Watch later", "Up next"], "Media"),
+            (["Continue watching", "Next episode", "Season …"], "Media"),
+            (["WhatsApp", "Did you see the post with the song lyrics?", "Last seen"], "Conversations"),
+            (["Send message", "Can you share lyrics from Apple Music?"], "Conversations"),
+            (["Message", "Sent", "Reply to the post with the most views"], "Conversations"),
+        ]
+        rows = [item(i,"") | dict(lines=lines, labels=["portrait","people","person"], topic="People")
+                for i,(lines,_) in enumerate(cases)]
+        result = self.sorter.resolve(work(rows), NOW)
+        self.assertEqual(result["version"], 1)
+        self.assertEqual([r["topic"] for r in result["items"]], [topic for _,topic in cases])
+        for row, source in zip(result["items"],rows):
+            self.assertEqual(row["token"],source["token"])
+            self.assertGreaterEqual(row["confidence"],75)
+            self.assertEqual(row["via"],"rules")
+            self.assertTrue(row["terms"])
+            self.assertNotIn("people",row["terms"])
+            if row["topic"] in ("Music","Social"):
+                self.assertIn(row["topic"].lower(),row["terms"])
+        self.provider.assert_not_called()
+
+    def test_people_requires_visual_evidence_in_a_photo_or_video(self):
+        proposal = json.dumps([dict(i=0,topic="People",line=0,confidence=99)])
+        for kind in ("photo","video","screenshot"):
+            for labels in (["portrait"],["people"],["person"],["profile","head"],["personal"],[]):
+                with self.subTest(kind=kind,labels=labels):
+                    row = item(1,"Personal portrait of family and friends") | dict(
+                        kind=kind,topic="People",labels=labels)
+                    expected = kind != "screenshot" and labels in (["portrait"],["people"],["person"])
+                    self.assertEqual(classify(row)[0]["topic"] == "People",expected)
+                    self.assertEqual(bool(choices(proposal,[model_input(row)])),expected)
+
+    def test_single_mentions_do_not_establish_a_feed_or_player(self):
+        for text in ("personal", "Profile Head", "Can you reply to my post?", "music",
+                     "I love that album", "A playlist of songs", "Top picks", "Views",
+                     "These song lyrics remind me of you", "Any similar artists?",
+                     "Can you queue that song?", "I want to listen again to that album"):
+            with self.subTest(text=text):
+                row = item(1,text) | dict(topic="People",labels=["portrait","people"])
+                self.assertEqual(classify(row)[0]["topic"],"Other")
+
+    def test_model_and_cache_cannot_assign_people_to_screenshots(self):
+        row = item(1,"A quiet evening across the river") | dict(topic="People",labels=["portrait"])
+        bad = dict(topic="People",line=0,confidence=99,via="claude")
+        self.provider.return_value = {0: bad}
+        result = self.sorter.resolve(work([row]),NOW)
+        self.assertEqual(result["used"],1)
+        self.assertEqual(result["items"][0]["topic"],"Other")
+        self.sorter.db.execute("UPDATE labels SET payload=?", (json.dumps(bad),))
+        again = self.sorter.resolve(work([row]),NOW+1)
+        self.assertEqual(again["items"][0]["topic"],"Other")
+        self.assertNotIn("people",again["items"][0]["terms"])
+        self.assertEqual(again["items"][0]["via"],"rules")
+
+    def test_abstention_preserves_each_items_own_rules(self):
+        text = "A quiet evening across the river"
+        rows = [item(1,text) | dict(topic="Design"),item(2,text) | dict(topic="Reading")]
+        self.provider.return_value = {}
+        for offset in (0,1):
+            result = self.sorter.resolve(work(rows),NOW+offset)
+            self.assertEqual([r["topic"] for r in result["items"]],["Design","Reading"])
+            self.assertEqual([r["token"] for r in result["items"]],[r["token"] for r in rows])
+        self.provider.assert_called_once()
+
+    def test_cache_separates_kinds_and_pairings_without_expanding_model_hints(self):
+        row = item(1,"") | dict(lines=["A quiet evening across the river " + "x"*54]*7,
+                                labels=["object"]*10)
+        photo = row | dict(token=item(2,"")["token"],kind="photo")
+        self.provider.return_value = {0: dict(topic="Social",line=0,confidence=90),
+                                      1: dict(topic="Music",line=1,confidence=92)}
+        first = self.sorter.resolve(work([row,photo]),NOW)
+        self.assertEqual([r["topic"] for r in first["items"]],["Social","Music"])
+        records = self.provider.call_args.args[0]
+        self.assertEqual(records,[dict(kind=kind,lines=[row["lines"][0][:72]]*5,labels=["object"]*6)
+                                  for kind in ("screenshot","photo")])
+        again = self.sorter.resolve(work([photo,row]),NOW+1)
+        self.assertEqual([r["topic"] for r in again["items"]],["Music","Social"])
+        self.assertEqual(again["used"],0)
+        another = self.sorter.resolve(work([row]) | dict(slot="b"*32),NOW+2)
+        self.assertEqual(another["used"],1)
+        with patch("sorter.CACHE_POLICY", 1):
+            self.assertEqual(self.sorter.resolve(work([row]),NOW+3)["used"],1)
+        self.assertNotIn(SLOT,str(self.sorter.db.execute("SELECT * FROM labels").fetchall()))
 
     def test_unknown_or_fabricated_model_fields_fail_closed(self):
         record = item(1,"A quiet evening across the river")

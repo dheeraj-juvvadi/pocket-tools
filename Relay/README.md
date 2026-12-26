@@ -22,7 +22,7 @@ The broker grants a one-time invitation, then refreshes access to one mailbox. T
 
 The optional sorter receives a separate, readable request with a small number of masked text fragments, broad labels and random item tokens. Masking is best effort. Disable smart sorting when even a short text hint should stay on the device. This text-classification path uses no media, filesystem paths or complete OCR index. It uses rules first. For ambiguous entries it can use Claude Code with a separately authorised subscription under the isolated pocket-sort user. No provider sign-in or API key is shipped in this repository. An absent login, unavailable model or exhausted budget leaves rules and local search available.
 
-The text sorter allows four model calls per UTC day, including failures, with up to 12 items per batch. Cache entries use a digest and the classification for 90 days. Ordinary searches do not invoke the model. Explicit questions in Sift use the chosen assistant on the Mac independently.
+The text sorter allows four model calls per UTC day, including failures, with up to 12 items per batch. Cached answers expire after 90 days and are scoped to a pairing, a capture type and a rules version. People requires visual evidence in a photo or video. Screenshots of players, posts and feeds can be grouped under Music, Media or Social even when cover art or avatars show faces. Ordinary searches do not invoke the model. Explicit questions in Sift use the chosen assistant on the Mac independently.
 
 ## Optional media archive, search and Ready
 

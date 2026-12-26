@@ -73,9 +73,13 @@ internal data class MediaCounts(val local: Int=0, val mac: Int=0, val pending: I
  * are display metadata. Remote manifests cannot change the URI of an origin. */
 internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, private val pin: String? = null,
                             private val screenLimit: Int = 25) {
-    private inline fun transaction(block: () -> Unit) {
+    private inline fun <T> transaction(block: () -> T): T {
         db.beginTransactionNonExclusive()
-        try { block(); db.setTransactionSuccessful() } finally { db.endTransaction() }
+        try {
+            val result = block()
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
     }
 
     private fun count(sql: String, vararg args: String) =
@@ -164,7 +168,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
     fun ingest(items: List<MediaEntry>) {
         require(items.size in 1..PAGE_SIZE && items.all { it.valid() } && items.map { it.id }.toSet().size == items.size)
         val all = bulk()
-        transaction {
+        transaction<Unit> {
             for (row in items) {
                 val values = arrayOf<Any?>(slot,row.id,row.seq,row.name,row.kind,row.size,row.date,if (row.gone) 1 else 0,
                     row.image,if (all && !row.gone) 1 else 0,if (row.gone) null else row.album,if (row.gone) null else row.detail, if (ScreenshotFolder.isCaptureName(row.name)) 1 else 0)
@@ -196,13 +200,16 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         }
     }
 
-    private fun screenFilter(args: MutableList<String>): String {
-        if (screenLimit<=0) return " AND shot=0"
-        args.add(slot)
-        args.add(screenLimit.coerceAtMost(100).toString())
-        return """ AND (shot=0 OR id IN (SELECT id FROM media_remote
-            WHERE slot=? AND shot=1 AND gone=0 ORDER BY stamp DESC,id LIMIT ?))"""
+    private fun gallerySource(mac: Boolean) = if (mac) "m"+slot else ""
+    private fun kindFilter(video: Boolean?) = when (video) {
+        true -> " AND kind='video'"
+        false -> " AND kind='photo'"
+        null -> ""
     }
+
+    // The screenshot limit is shared by photos and videos, before any kind filter.
+    private fun screenRows(cap: Int) = """SELECT id,stamp,kind,bytes FROM media_gallery
+        WHERE source=? AND shot=1 ORDER BY stamp DESC,id LIMIT $cap"""
 
     /** Only inline thumbnail bytes are replaceable. Never delete a user's saved originals. */
     fun trimPreviews() {
@@ -214,16 +221,16 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
     }
 
     fun days(mac: Boolean, video: Boolean?): List<Pair<Long,Int>> {
-        val args = mutableListOf<String>()
-        var scope = if (mac) {
-            args += slot
-            "media_remote WHERE slot=? AND (gone=0 OR saved IS NOT NULL)"+screenFilter(args)
-        } else "media_origins WHERE gone=0"
-        if (video!=null) {
-            scope+=" AND kind=?"
-            args+=if (video) "video" else "photo"
+        val source = gallerySource(mac)
+        val args = mutableListOf(source)
+        val kind = kindFilter(video)
+        var rows = "SELECT stamp FROM media_gallery WHERE source=? AND shot=0"+kind
+        if (mac && screenLimit>0) {
+            args += source
+            rows += " UNION ALL SELECT stamp FROM ("+screenRows(screenLimit.coerceAtMost(100))+") WHERE 1"+kind
         }
-        return db.rawQuery("SELECT max(stamp),count(*) FROM "+scope+
+        // Compute dates in the current time zone, even if the library was imported elsewhere.
+        return db.rawQuery("SELECT max(stamp),count(*) FROM ("+rows+")"+
             " GROUP BY CASE WHEN stamp>0 THEN date(stamp/1000,'unixepoch','localtime') ELSE '' END ORDER BY 1 DESC",
             args.toTypedArray()).use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getLong(0) to cursor.getInt(1)) }
@@ -231,22 +238,85 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
     }
 
     fun counts(): MediaCounts {
-        val local = count("SELECT count(*) FROM media_origins WHERE gone=0")
+        val local = count("SELECT sum(n) FROM media_totals WHERE source=''")
         val bulk = bulk()
-        return db.rawQuery("""SELECT count(*),sum(wanted>0),sum(saved IS NOT NULL) FROM media_remote
-            WHERE slot=? AND (gone=0 OR saved IS NOT NULL)""",arrayOf(slot)).use {
+        return db.rawQuery("""SELECT sum(n),sum(pending),sum(saved) FROM media_totals
+            WHERE source=?""",arrayOf(gallerySource(true))).use {
             if (!it.moveToFirst()) MediaCounts(local=local)
             else MediaCounts(local,it.getInt(0),it.getInt(1),it.getInt(2),bulk)
         }
     }
 
+    private fun chronological(mac: Boolean, video: Boolean?, limit: Int, offset: Int): MediaShelf {
+        val source = gallerySource(mac)
+        val cap = if (mac) screenLimit.coerceIn(0,100) else 0
+        val kind = kindFilter(video)
+        // At most cap screenshots can precede the requested page. Every regular item before
+        // this position can therefore be skipped, including when dates tie across the two sets.
+        val skip = maxOf(0,offset-cap)
+        var before = 0
+        var upper = Long.MAX_VALUE
+        var total = 0
+        var videos = 0
+        var bytes = 0L
+        db.rawQuery("""SELECT bucket,sum(n),sum(CASE WHEN kind='video' THEN n ELSE 0 END),sum(bytes)
+            FROM media_totals WHERE source=? AND shot=0 $kind GROUP BY bucket ORDER BY bucket DESC""",
+            arrayOf(source)).use { rows ->
+            while (rows.moveToNext()) {
+                if (total <= skip) {
+                    before = total
+                    upper = (rows.getLong(0)+1)*BUCKET
+                }
+                total += rows.getInt(1)
+                videos += rows.getInt(2)
+                bytes += rows.getLong(3)
+            }
+        }
+        val regularCount = total
+        val screens = screenRows(cap)
+        if (cap > 0) db.rawQuery("SELECT count(*),sum(kind='video'),sum(bytes) FROM ("+screens+") WHERE 1"+kind,
+            arrayOf(source)).use { rows ->
+            rows.moveToFirst()
+            total += rows.getInt(0)
+            videos += rows.getInt(1)
+            bytes += rows.getLong(2)
+        }
+        val counts = if (mac) counts() else MediaCounts()
+        val stats = MediaShelf(count=total,videos=videos,bytes=bytes,saved=counts.saved,
+            pending=counts.pending,bulk=counts.bulk)
+        if (offset >= total) return stats
+        val remainder = offset-skip
+        // A large import can share a single timestamp. Walk backwards for pages near the
+        // end, using the same index in reverse; the final page is always re-ordered below.
+        val take = minOf(limit+remainder,regularCount-skip)
+        val tail = regularCount-skip-take
+        val direction = if (tail < skip-before) "stamp ASC,id DESC" else "stamp DESC,id"
+        val args = mutableListOf(source,upper.toString(),take.toString(),minOf(tail,skip-before).toString())
+        val regular = """SELECT id,stamp FROM media_gallery WHERE source=? AND shot=0 AND stamp<? $kind
+            ORDER BY $direction LIMIT ? OFFSET ?"""
+        val page = if (cap == 0) regular else {
+            args += source
+            args += limit.toString()
+            args += remainder.toString()
+            """SELECT id,stamp FROM ($regular) UNION ALL SELECT id,stamp FROM ($screens)
+                WHERE 1 $kind ORDER BY stamp DESC,id LIMIT ? OFFSET ?"""
+        }
+        // Only join the bounded page back to the full rows and their cover hints.
+        val table = if (mac) "media_remote" else "media_origins"
+        val peer = if (mac) { args += slot; " AND slot=?" } else ""
+        val query = "(SELECT id AS selected FROM ($page)) CROSS JOIN $table ON $table.id=selected$peer"
+        return stats.copy(items=tileRows(mac,query,args,"stamp DESC,id",limit,0))
+    }
+
     fun shelf(mac: Boolean, text: String, video: Boolean?, limit: Int, offset: Int = 0): MediaShelf {
+        if (text.isBlank()) {
+            // Keep bucket offsets and tile selection on one snapshot during background sync.
+            fun page() = chronological(mac,video,limit.coerceIn(1,500),offset.coerceAtLeast(0))
+            return if (db.isReadOnly || db.inTransaction()) page() else transaction { page() }
+        }
         var query = if (mac) "media_remote WHERE slot=? AND (gone=0 OR saved IS NOT NULL)" else "media_origins WHERE gone=0"
         val args = mutableListOf<String>()
-        if (mac) {
-            args.add(slot)
-            if (text.isBlank()) query+=screenFilter(args)
-        }
+        if (mac) args.add(slot)
         val filter = RecallQuery(text)
         if (filter.after > 0 || filter.before < Long.MAX_VALUE) {
             query += " AND stamp>=? AND stamp<?"
@@ -346,7 +416,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         db.execSQL("UPDATE media_remote SET preview=-1,image=? WHERE slot=? AND id=?",arrayOf(image,slot,id))
     fun unavailable(id: String) = db.execSQL("UPDATE media_remote SET wanted=-1 WHERE slot=? AND id=?",arrayOf(slot,id))
 
-    fun clear() = transaction {
+    fun clear() = transaction<Unit> {
         for (table in listOf("media_deliveries","media_remote","media_bulk","media_terms","media_covers")) db.delete(table,"slot=?",arrayOf(slot))
         db.delete("media_covers","slot=''",null)
         db.delete("media_terms","slot=''",null)
@@ -356,6 +426,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
     companion object {
         const val PAGE_SIZE = 512
         const val PAGE_LIMIT = 1_048_576
+        private const val BUCKET = 2_764_800_000L // 32 days, independent of the device time zone.
         fun encode(rows: List<MediaEntry>): ByteArray {
             val items = JSONArray()
             rows.forEach { require(it.valid()); items.put(it.json()) }
@@ -375,6 +446,54 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
                 score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 3),
                 shape TEXT NOT NULL CHECK(shape IN ('wide','square','tall')),PRIMARY KEY(slot,id)) WITHOUT ROWID""")
         }
+
+        /** The ordering index excludes metadata and image blobs. Explicitly remove the old
+         * index entry on reissue: SQLite REPLACE need not fire a DELETE trigger on the origin. */
+        fun installGallery(db: SQLiteDatabase) {
+            if (db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_totals'",null)
+                    .use { it.moveToFirst() }) return
+            db.execSQL("""CREATE TABLE media_gallery(source TEXT NOT NULL,id TEXT NOT NULL,stamp INTEGER NOT NULL,
+                kind TEXT NOT NULL,shot INTEGER NOT NULL,bytes INTEGER NOT NULL,pending INTEGER NOT NULL,
+                saved INTEGER NOT NULL,PRIMARY KEY(source,id)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE media_totals(source TEXT NOT NULL,bucket INTEGER NOT NULL,kind TEXT NOT NULL,
+                shot INTEGER NOT NULL,n INTEGER NOT NULL,bytes INTEGER NOT NULL,pending INTEGER NOT NULL,
+                saved INTEGER NOT NULL,PRIMARY KEY(source,bucket,kind,shot)) WITHOUT ROWID""")
+            for (mac in listOf(false,true)) {
+                val table = if (mac) "media_remote" else "media_origins"
+                val source = if (mac) "'m'||NEW.slot" else "''"
+                val visible = if (mac) "(gone=0 OR saved IS NOT NULL)" else "gone=0"
+                // Kept withdrawals count towards sync, but only live screenshots qualify for the cap.
+                val fields = if (mac) """'m'||slot,id,stamp,kind,CASE WHEN shot=1 AND gone<>0 THEN 2 ELSE shot END,
+                    max(size,0),wanted>0,saved IS NOT NULL""" else "'',id,stamp,kind,0,max(size,0),0,0"
+                db.execSQL("INSERT INTO media_gallery SELECT "+fields+" FROM "+table+" WHERE "+visible)
+                val remove = "DELETE FROM media_gallery WHERE source="+source+" AND id=NEW.id;"
+                val add = "INSERT INTO media_gallery SELECT "+fields+" FROM "+table+
+                    " WHERE rowid=NEW.rowid AND "+visible+";"
+                db.execSQL("CREATE TRIGGER "+table+"_gallery_add AFTER INSERT ON "+table+" BEGIN "+remove+add+" END")
+                db.execSQL("CREATE TRIGGER "+table+"_gallery_delete AFTER DELETE ON "+table+
+                    " BEGIN "+remove.replace("NEW.","OLD.")+" END")
+                val columns = "id,stamp,kind,size,gone"+if (mac) ",slot,shot,wanted,saved" else ""
+                val changed = columns.split(',').joinToString(" OR ") { "NEW."+it+" IS NOT OLD."+it }
+                db.execSQL("CREATE TRIGGER "+table+"_gallery_change AFTER UPDATE OF "+columns+" ON "+table+
+                    " WHEN "+changed+" BEGIN "+remove.replace("NEW.","OLD.")+add+" END")
+            }
+            db.execSQL("CREATE INDEX media_order ON media_gallery(source,shot,stamp DESC,id,kind)")
+            db.execSQL("""INSERT INTO media_totals SELECT source,stamp/$BUCKET,kind,shot,count(*),sum(bytes),
+                sum(pending),sum(saved) FROM media_gallery GROUP BY source,stamp/$BUCKET,kind,shot""")
+            val key = "source=NEW.source AND bucket=NEW.stamp/$BUCKET AND kind=NEW.kind AND shot=NEW.shot"
+            // A surrounding INSERT OR REPLACE overrides a trigger's OR IGNORE. Test existence explicitly.
+            db.execSQL("""CREATE TRIGGER gallery_add AFTER INSERT ON media_gallery BEGIN
+                INSERT INTO media_totals SELECT NEW.source,NEW.stamp/$BUCKET,NEW.kind,NEW.shot,0,0,0,0
+                    WHERE NOT EXISTS(SELECT 1 FROM media_totals WHERE $key);
+                UPDATE media_totals SET n=n+1,bytes=bytes+NEW.bytes,pending=pending+NEW.pending,
+                    saved=saved+NEW.saved WHERE $key; END""")
+            val old = key.replace("NEW.","OLD.")
+            db.execSQL("""CREATE TRIGGER gallery_remove AFTER DELETE ON media_gallery BEGIN
+                UPDATE media_totals SET n=n-1,bytes=bytes-OLD.bytes,pending=pending-OLD.pending,
+                    saved=saved-OLD.saved WHERE $old;
+                DELETE FROM media_totals WHERE $old AND n=0; END""")
+        }
+
         fun create(db: SQLiteDatabase) {
             installCovers(db)
             db.execSQL("""CREATE TABLE IF NOT EXISTS media_origins(
@@ -395,6 +514,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
             db.execSQL("CREATE TABLE IF NOT EXISTS media_bulk(slot TEXT PRIMARY KEY)")
             db.execSQL("CREATE TABLE IF NOT EXISTS media_terms(slot TEXT NOT NULL,id TEXT NOT NULL,words TEXT NOT NULL,PRIMARY KEY(slot,id))")
             PhotoPlan.install(db)
+            installGallery(db)
         }
     }
 }
