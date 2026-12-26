@@ -133,14 +133,16 @@ fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
     }
 
     LaunchedEffect(initial) { session.start(initial, ::choose) }
-    LaunchedEffect(session.notice) {
-        session.notice?.let {
+    val notice = session.notice
+    LaunchedEffect(notice) {
+        notice?.let {
             snackbar.showSnackbar(it, withDismissAction = true)
-            session.notice = null
+            if (session.notice == it) session.notice = null
         }
     }
-    LaunchedEffect(session.shared) {
-        session.shared?.let { uri ->
+    val shared = session.shared
+    LaunchedEffect(shared) {
+        shared?.let { uri ->
             session.shared = null
             try {
                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -155,14 +157,15 @@ fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
             }
         }
     }
-    LaunchedEffect(session.saved) {
-        session.saved?.let { saved ->
-            savedCallback.value(saved.uri, saved.name)
+    val completion = session.saved
+    LaunchedEffect(completion) {
+        completion?.let { saved ->
+            saved.report(savedCallback.value)
             if (snackbar.showSnackbar("Saved ${saved.name}", actionLabel = "Open",
                     withDismissAction = true) == SnackbarResult.ActionPerformed) {
                 context.openFile(PocketFile(saved.uri, saved.name, "image/jpeg", 0L))
             }
-            session.saved = null
+            if (session.saved === saved) session.saved = null
         }
     }
 

@@ -19,7 +19,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal data class SavedFit(val uri: Uri, val name: String)
+/** A snackbar may be recreated. Recording the file, sound and haptics is a
+ * one-time event for this write, even if the next save reuses the same URI. */
+internal class SavedFit(val uri: Uri, val name: String) {
+    private var reported = false
+
+    fun report(onSaved: (Uri, String) -> Unit) {
+        if (reported) return
+        reported = true
+        onSaved(uri, name)
+    }
+}
 
 internal class FitSession(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver

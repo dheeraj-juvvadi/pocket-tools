@@ -3,6 +3,7 @@ package dev.dheeraj.pocket.fit
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -58,6 +59,21 @@ class FitRestoreTest {
     }
     @After fun cleanup() { folder.deleteRecursively() }
 
+    @Test fun eachWriteIsReportedOnceEvenWhenTheDestinationIsReused() {
+        val destination = uri(target)
+        val first = SavedFit(destination, target.name)
+        val second = SavedFit(destination, target.name)
+        first.report { result, name ->
+            onSaved(result, name)
+            first.report(::onSaved)
+        }
+        first.report(::onSaved)
+        assertEquals(1, delivered.get())
+        second.report(::onSaved)
+        second.report(::onSaved)
+        assertEquals(2, delivered.get())
+    }
+
     @Test fun savesThePreviewEvenIfTheOriginalDisappears() {
         val picker = FreshPicker(uri(target))
         val savedState = StateRestorationTester(compose)
@@ -65,8 +81,9 @@ class FitRestoreTest {
         val uri = uri(original)
         val pending = File(app.cacheDir, "extras/pending")
         val before = pending.listFiles().orEmpty().toSet()
+        val visible = mutableStateOf(true)
         savedState.setContent {
-            picker.Host { PocketTheme(dark = false) { FitScreen(uri, {}, ::onSaved) } }
+            picker.Host { PocketTheme(dark = false) { if (visible.value) FitScreen(uri, {}, ::onSaved) } }
         }
         awaitText("Under 100 KB")
         compose.onNodeWithText("50 KB").performScrollTo().performClick()
@@ -79,6 +96,12 @@ class FitRestoreTest {
         savedState.emulateSavedInstanceStateRestore()
         compose.waitUntil(10_000L) { delivered.get() > 0 && !staged.exists() }
         assertTrue(picker.restored)
+        assertEquals(1, delivered.get())
+        // Leave the composition while the save snackbar is still visible,
+        // then return with the same ViewModel, as on a configuration change.
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle { visible.value = true }
+        compose.waitForIdle()
         assertEquals(1, delivered.get())
         assertArrayEquals(expected, target.readBytes())
     }
