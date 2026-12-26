@@ -40,6 +40,7 @@ class DownloadQueueTest {
     private val root by lazy { File(folder.root, "parts") }
     private val history by lazy { File(folder.root, "history.json") }
     private val ended = CopyOnWriteArrayList<DownloadRecord>()
+    private val firstEnd = CompletableDeferred<DownloadRecord>()
     private val clock = AtomicLong(1_000)
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -53,7 +54,11 @@ class DownloadQueueTest {
 
     private fun queue(parallel: Int = 2) = DownloadQueue(
         scope, HistoryStore(history), native, Transfer(http, FileFetcher(http) {}, PieceFetcher(http, {}), null, FakeMuxer()),
-        shelf, network, root, parallel, clock::incrementAndGet, pause = { yield() }, onEnd = { ended += it },
+        shelf, network, root, parallel, clock::incrementAndGet, pause = { yield() },
+        onEnd = {
+            ended += it
+            firstEnd.complete(it)
+        },
     )
 
     private suspend fun add(queue: DownloadQueue, path: String): String {
@@ -91,6 +96,7 @@ class DownloadQueueTest {
         assertNull(record.progress)
         assertArrayEquals(body, shelf.bytes("Holiday film.mp4"))
         assertEquals("The token isn't kept", "${server.url}/Holiday_film.mp4", record.pageUrl)
+        assertEquals(record, firstEnd.await())
         assertEquals(listOf(id), ended.map { it.id })
         awaitGone(id)
         val later = restart(queue)
@@ -167,6 +173,7 @@ class DownloadQueueTest {
         server.on("/a.mp4") { FixtureServer.Reply(404) }
         val id = queue.enqueue(item, item.qualities.single { it.kind == Quality.Kind.VIDEO })
         assertEquals(EngineError.NOT_FOUND, queue.await(id, FAILED).error)
+        assertEquals(id, firstEnd.await().id)
         assertEquals(FAILED, ended.single().state)
         server.file("/a.mp4", "video/mp4", Media.mp4())
         queue.retry(id)

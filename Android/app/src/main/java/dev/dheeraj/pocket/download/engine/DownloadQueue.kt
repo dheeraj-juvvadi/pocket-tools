@@ -193,11 +193,13 @@ internal class DownloadQueue(
     }
 
     /** Applies [change] unless the download was cancelled, retried or removed since [run] started. */
-    private fun update(entry: Entry, run: Int, save: Boolean = true, change: (DownloadRecord) -> DownloadRecord): Boolean = synchronized(lock) {
-        if (entry.run != run || entries[entry.record.id] !== entry) return false
-        entry.record = change(entry.record)
+    private fun update(entry: Entry, run: Int, save: Boolean = true, change: (DownloadRecord) -> DownloadRecord): DownloadRecord? = synchronized(lock) {
+        if (entry.run != run || entries[entry.record.id] !== entry) return null
+        val updated = change(entry.record)
+        entry.record = updated
         if (save) changed() else publish()
-        true
+        // An observer can retry as soon as we publish. Notify with this run's snapshot.
+        updated
     }
 
     private suspend fun work(entry: Entry, run: Int) {
@@ -261,14 +263,16 @@ internal class DownloadQueue(
                 // A direct media link can carry an access token, and a finished download no longer needs it.
                 pageUrl = if (plan is Plan.File && plan.url == it.pageUrl) Links.withoutQuery(it.pageUrl) else it.pageUrl,
             )
-        }
-        if (done) onEnd(entry.record)
-        return done
+        } ?: return false
+        onEnd(done)
+        return true
     }
 
     private fun fail(entry: Entry, run: Int, error: EngineError) {
-        val done = update(entry, run) { it.copy(state = DownloadState.FAILED, error = error, progress = null, finishedAt = clock()) }
-        if (done) onEnd(entry.record)
+        val done = update(entry, run) {
+            it.copy(state = DownloadState.FAILED, error = error, progress = null, finishedAt = clock())
+        } ?: return
+        onEnd(done)
     }
 
     /** Finds the same item again and picks the same quality, or the closest one still offered. */

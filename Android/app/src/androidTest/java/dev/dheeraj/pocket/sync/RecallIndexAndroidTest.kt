@@ -81,6 +81,38 @@ class RecallIndexAndroidTest {
         stamp(LocalShot(origin.uri,bytes.toLong(),9000L,"png"),Shot(0,digest,bytes,9000L,"png"))
     }
 
+    @Test fun staleVisualTagsCannotPutScreensBackInPeopleButExplicitOcrStillWorks() {
+        try {
+            ShotLedger(app,name).useLedger { ledger ->
+                val db = ledger.writableDatabase
+                val catalog = MediaCatalog(db,"slot","mac")
+                val screen = origin(1)
+                val photo = origin(2,"People at lunch.png")
+                val clip = origin(3,"Screenshot People.mov").let { it.copy(item=it.item.copy(kind="video")) }
+                val all = listOf(screen,photo,clip)
+                catalog.reconcile { emit -> all.forEach(emit) }
+                ledger.link(screen,hash)
+                val body = "Find people by name\nMusician profile"
+                RecallIndex.ingest(db,"mac",JSONArray().put(item(hash,"People",body,"People")))
+                for (origin in all) db.execSQL("INSERT INTO media_terms VALUES('',?,'people portrait')",arrayOf(origin.item.id))
+                catalog.ingest(all.mapIndexed { i,entry ->
+                    entry.item.copy(seq=i+1L,words="people portrait",name=if (i==0) "Screen Shot.png" else entry.item.name)
+                })
+                fun best(text: String,mac: Boolean = false,video: Boolean? = null) =
+                    catalog.ranked(text,mac,video,10,0,PhotoHints(emptyMap()),PhotoAnswer())
+                for (mac in listOf(false,true)) {
+                    for (result in listOf(best("people",mac),catalog.shelf(mac,"people",null,10))) {
+                        assertEquals(listOf(clip.item.id,photo.item.id),result.items.map { it.item.id })
+                    }
+                }
+                assertEquals(screen.uri,best("people screenshots",video=false).items.single().local)
+                assertEquals(screen.uri,best("musician").items.single().local)
+                assertEquals(0,best("music").count)
+                assertEquals(body,RecallIndex.details(db,"mac",RecallIndex.find(db,"mac","").items.single()).body)
+            }
+        } finally { app.deleteDatabase(name) }
+    }
+
     @Test fun rankedPhoneSearchCombinesTopicTitleOcrAndMetadataWithoutDuplicatingOrigins() {
         try {
             ShotLedger(app,name).useLedger { ledger ->

@@ -151,14 +151,16 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
 
         /** Start with matching documents, then look up a live phone row by its
          * stamped content. Keep the pairing's text out of the shared local FTS. */
-        fun captureHits(word: String,pin: String,args: MutableList<String>,ranked: Boolean): String {
-            val score = if (ranked) {
+        fun captureHits(word: String,pin: String,args: MutableList<String>,exactTitle: String? = null): String {
+            val score = if (exactTitle != null) {
                 args += word
-                args += word
+                args += exactTitle
                 """,CASE WHEN c.topic=? COLLATE NOCASE THEN 18
                     WHEN capture_words.title=? COLLATE NOCASE THEN 16 ELSE 12 END AS weight"""
             } else ""
-            args += RecallQuery.term(word)
+            // Only topics use typeahead. A prefix of an unrelated OCR word
+            // (e.g. "musician" for "music") is weak evidence for a photo.
+            args += "topic:$word* OR \"$word\""
             args += pin
             return """SELECT o.seq AS hit$score FROM capture_words
                 CROSS JOIN capture_index c ON c.id=capture_words.docid
@@ -168,15 +170,20 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
                 AND o.kind=CASE WHEN c.kind='video' THEN 'video' ELSE 'photo' END"""
         }
 
-        fun screenshotFilter(mac: Boolean,pin: String?,args: MutableList<String>): String {
-            if (mac) return " AND shot=1"
-            val name = "lower(name) LIKE 'screenshot%'"
-            if (pin.isNullOrBlank()) return " AND $name"
-            args += pin
-            return """ AND ($name OR EXISTS(SELECT 1 FROM stamps s
-                CROSS JOIN capture_index c ON c.hash=s.hash AND c.pin=?
-                WHERE s.uri=media_origins.uri AND s.bytes=media_origins.size AND s.bytes>0
-                AND media_origins.kind='photo' AND c.kind='screenshot'))"""
+        fun captureFilter(filter: RecallQuery,mac: Boolean,pin: String?,args: MutableList<String>): String {
+            val screens = filter.kind=="screenshot"
+            if (!screens && filter.words.singleOrNull()!="people") return ""
+            var shot = if (mac) "shot=1" else "lower(name) LIKE 'screenshot%'"
+            if (!mac && !pin.isNullOrBlank()) {
+                args += pin
+                shot += """ OR EXISTS(SELECT 1 FROM stamps s
+                    CROSS JOIN capture_index c ON c.hash=s.hash AND c.pin=?
+                    WHERE s.uri=media_origins.uri AND s.bytes=media_origins.size AND s.bytes>0
+                    AND media_origins.kind='photo' AND c.kind='screenshot')"""
+            }
+            // Old visual tags can outlive an updated capture. Keep them out of
+            // People, while explicit screenshot searches can still match OCR.
+            return if (screens) " AND ($shot)" else " AND (kind='video' OR NOT ($shot))"
         }
 
         fun build(filter: RecallQuery,mac: Boolean,video: Boolean?,slot: String,pin: String?,
@@ -198,7 +205,7 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
             for (word in words) {
                 include(listOf(word),12)
                 include(hints.alternatives(word),4)
-                if (!mac && !pin.isNullOrBlank()) votes+=captureHits(word,pin,args,ranked=true)
+                if (!mac && !pin.isNullOrBlank()) votes+=captureHits(word,pin,args,filter.exact)
             }
             include(cloud.terms,3)
             if (cloud.matches.isNotEmpty()) {
@@ -219,7 +226,7 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
                 args+=filter.after.toString()
                 args+=filter.before.toString()
             }
-            if (filter.kind=="screenshot") from+=screenshotFilter(mac,pin,args)
+            from+=captureFilter(filter,mac,pin,args)
             val kind=video?.let { if (it) "video" else "photo" } ?: filter.kind?.takeIf { it!="screenshot" }
             if (kind!=null) { from+=" AND kind=?";args+=kind }
             return PhotoPlan(from,args)

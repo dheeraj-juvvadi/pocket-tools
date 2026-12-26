@@ -323,11 +323,9 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
             args.add(filter.after.toString())
             args.add(filter.before.toString())
         }
-        val kind = video?.let { if (it) "video" else "photo" } ?: filter.kind
-        if (kind != null) {
-            if (kind == "screenshot") query += PhotoPlan.screenshotFilter(mac,pin,args)
-            else { query += " AND kind=?"; args.add(kind) }
-        }
+        query += PhotoPlan.captureFilter(filter,mac,pin,args)
+        val kind = video?.let { if (it) "video" else "photo" } ?: filter.kind?.takeIf { it!="screenshot" }
+        if (kind != null) { query += " AND kind=?"; args.add(kind) }
         for (word in filter.words) {
             query += " AND (instr(lower(name),?)>0"
             args.add(word)
@@ -336,7 +334,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
                 args.add(slot)
                 args.add(word)
             } else if (!pin.isNullOrBlank()) {
-                query += " OR seq IN (" + PhotoPlan.captureHits(word,pin,args,ranked=false) + ")"
+                query += " OR seq IN (" + PhotoPlan.captureHits(word,pin,args) + ")"
             }
             if (word.any(Char::isDigit)) {
                 query += " OR instr(date(stamp/1000,'unixepoch','localtime'),?)>0"
