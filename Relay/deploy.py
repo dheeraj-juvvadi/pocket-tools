@@ -40,7 +40,7 @@ cd /opt/pocket-link
 stage="$(mktemp -d /opt/pocket-link/.deploy.XXXXXX)"
 trap 'rm -rf "$stage"' EXIT
 """
-    for file in ["agent.py", "album.py", "ready.py", "ready_reader.py", "requests_index.py", "photo_index.py", "vision.py", "phone_vision.py", "pocket-link.service", "requirements.txt", "sorter.py", "pocket-sort.service"]:
+    for file in ["agent.py", "album.py", "model_policy.py", "ready.py", "ready_reader.py", "requests_index.py", "photo_index.py", "vision.py", "phone_vision.py", "pocket-link.service", "requirements.txt", "sorter.py", "pocket-sort.service"]:
         content = (ROOT / file).read_bytes()
         data = base64.b64encode(content).decode()
         check = hashlib.sha256(content).hexdigest()
@@ -50,7 +50,7 @@ trap 'rm -rf "$stage"' EXIT
 ./venv/bin/python -m pip --disable-pip-version-check --no-cache-dir -q install --only-binary=:all: -r "$stage/requirements.txt"
 ./venv/bin/python -m pip check
 ./venv/bin/python -m py_compile "$stage"/*.py
-for part in ready ready_reader requests_index photo_index vision phone_vision; do
+for part in model_policy ready ready_reader requests_index photo_index vision phone_vision; do
     install -m 644 "$stage/$part.py" "./$part.new"
     mv "./$part.new" "./$part.py"
 done

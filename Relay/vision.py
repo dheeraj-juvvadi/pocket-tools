@@ -12,7 +12,8 @@ import time
 import unicodedata
 
 from album import ident
-from photo_index import OPUS, ROOT, decode_key
+from model_policy import SONNET, sonnet_reply
+from photo_index import ROOT, decode_key
 
 MAX_ITEMS = 36
 MAX_RESULT = 196608
@@ -103,9 +104,9 @@ def describe(jpeg, count, run=subprocess.run):
                PATH="/usr/local/bin:/usr/bin:/bin",LANG="C.UTF-8",DISABLE_AUTOUPDATER="1",
                NO_COLOR="1",DISABLE_ERROR_REPORTING="1",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     start = time.monotonic()
-    p = run(["/opt/pocket-sort/claude","--safe-mode","--print","--model",OPUS,
+    p = run(["/opt/pocket-sort/claude","--safe-mode","--print","--model",SONNET,
              "--input-format","stream-json","--output-format","stream-json","--verbose",
-             "--tools","","--strict-mcp-config","--dangerously-skip-permissions","--no-chrome",
+             "--tools","","--strict-mcp-config","--permission-mode","dontAsk","--no-chrome",
              "--no-session-persistence","--disable-slash-commands","--setting-sources","","--max-turns","1",
              "--effort","low"],input=json.dumps(message)+"\n",capture_output=True,text=True,env=env,timeout=130)
     elapsed = round(time.monotonic()-start,2)
@@ -113,19 +114,19 @@ def describe(jpeg, count, run=subprocess.run):
         raise RuntimeError("Excess response")
     messages = [json.loads(line) for line in p.stdout.splitlines() if line.startswith("{")]
     last = next((row for row in reversed(messages) if row.get("type")=="result"),{})
-    usage = last.get("modelUsage",{}).get(OPUS,{})
-    if p.returncode or last.get("is_error") or not usage:
+    if p.returncode or not sonnet_reply(last):
         context = (last.get("result","")+" "+p.stderr[:1024]).lower()
         if any(x in context for x in ("rate limit","usage limit","too many requests","resets ","out of extra usage")):
             raise Quota()
         raise RuntimeError("Model unavailable")
+    usage = last["modelUsage"][SONNET]
     if usage.get("webSearchRequests",0) or any(part.get("type")=="tool_use" for row in messages
                 if row.get("type")=="assistant" for part in row["message"]["content"]):
         raise RuntimeError("Tools disallowed")
     items = clean_rows(last["result"], count)
     metrics = {k: int(usage.get(k) or 0) for k in ("inputTokens","outputTokens","cacheCreationInputTokens",
                                                   "cacheReadInputTokens")}
-    metrics.update(count=count, seconds=elapsed, model=OPUS, words=sum(len(t.split()) for _,t in items))
+    metrics.update(count=count, seconds=elapsed, model=SONNET, words=sum(len(t.split()) for _,t in items))
     for row in messages:
         if row.get("type")!="rate_limit_event":
             continue

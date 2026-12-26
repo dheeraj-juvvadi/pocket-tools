@@ -45,13 +45,13 @@ internal data class PhotoCollection(
 
 /** Only a verified phase code can select a local label. Never render a worker's free text. */
 internal data class ReadyActivity(val phase: String, val at: Long) {
-    val running get() = phase !in setOf("budget","cooldown","current")
+    val running get() = phase !in setOf("budget","cooldown","current","upcoming")
     val label get() = labels.getValue(phase)
     companion object {
         private val labels=mapOf(
             "connecting" to "Connecting to sources", "gmail" to "Reading Gmail", "whatsapp" to "Reading WhatsApp",
             "review" to "Checking requests", "forms" to "Checking form questions", "preparing" to "Preparing suggestions",
-            "budget" to "Daily check limit reached", "cooldown" to "Checked recently", "current" to "No check needed",
+            "budget" to "Manual check limit reached", "upcoming" to "Scheduled check starts soon", "cooldown" to "Checked recently", "current" to "No check needed",
         )
         fun read(data: ByteArray,key: String,now: Long=System.currentTimeMillis()/1000): ReadyActivity? = runCatching {
             require(data.size in 29..1024)
@@ -173,7 +173,21 @@ internal data class ReadyView(
     val sources: List<String> = emptyList(),val updated: Long=0,val checked: Long=0,val stale: Boolean=false,
     val paired: Boolean=false,val available: Boolean=false,val hidden: Int=0,val note: String?=null,
     val collections: List<PhotoCollection> = emptyList(),val activity: ReadyActivity?=null,val enabled: Boolean=true,
+    val nextCheck: Long=0,
 ) {
+    // The VM owns the cadence. A foreground client only reads the encrypted
+    // result, allowing the worker time to finish before the first observation.
+    fun observeAt(now: Long): Long {
+        val due = nextCheck.takeIf { it > 0 } ?: checked.takeIf { it > 0 }?.plus(18_000)
+            ?: return now + 900
+        return when {
+            due > now + 18_480 -> now + 900
+            due + 90 > now -> due + 90
+            now - due < 300 -> now + 60
+            else -> now + 900
+        }
+    }
+
     fun ordered(adaptive: Boolean): List<ReadyCard> {
         if (!adaptive) return items.sortedWith(compareByDescending<ReadyCard> { it.found }.thenBy { it.title }.thenBy { it.id })
         val first=items.firstOrNull { it.focus } ?: return items
@@ -194,9 +208,13 @@ internal data class ReadyView(
             val collections=if (suggestions==null) emptyList() else (0 until minOf(suggestions.length(),6)).mapNotNull {
                 runCatching { PhotoCollection.from(suggestions.getJSONObject(it)) }.getOrNull()
             }.distinctBy { it.id }
+            val checked=body.getLong("checked")
+            val scheduled=body.optLong("nextCheck",0L).takeIf {
+                it in 1L..32_503_680_000L && checked in 0L until it && it-checked<=18_480
+            } ?: 0L
             return start.copy(items=all.filter { it.id !in index.dismissed && it.id !in hidden },collections=collections,
                 sources=body.getJSONArray("connected").strings(2).filter { it in dev.dheeraj.pocket.sync.sources },
-                updated=body.getLong("updated"),checked=body.getLong("checked"),stale=body.getBoolean("stale"))
+                updated=body.getLong("updated"),checked=checked,nextCheck=scheduled,stale=body.getBoolean("stale"))
         }
     }
 }

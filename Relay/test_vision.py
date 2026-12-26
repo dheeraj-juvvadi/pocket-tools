@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 
 if importlib.util.find_spec("cryptography"):
-    from vision import OPUS, Quota, clean_rows, describe
+    from vision import SONNET, Quota, clean_rows, describe
 
 
 @unittest.skipUnless(importlib.util.find_spec("cryptography"),"Requires worker dependencies")
@@ -20,7 +20,7 @@ class VisionTests(unittest.TestCase):
 
     def reply(self,content=(),code=0,**result):
         lines=[dict(type="assistant",message=dict(content=list(content))),
-               dict(type="result",modelUsage={OPUS:dict(inputTokens=9,outputTokens=5)},result='[[1,2,"kite sky"]]')|result]
+               dict(type="result",modelUsage={SONNET:dict(inputTokens=9,outputTokens=5)},result='[[1,2,"kite sky"]]')|result]
         return lambda *a,**k:SimpleNamespace(returncode=code,stderr="",stdout="\n".join(map(json.dumps,lines)))
 
     def test_reply_and_limits(self):

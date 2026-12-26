@@ -160,7 +160,7 @@ class ReadyTests(unittest.TestCase):
 
     def test_album_subjects_and_layout_are_evidence_bound(self):
         from requests_index import collections
-        from ready import merge_collections, rearrange, morning_context
+        from ready import merge_collections, rearrange, schedule_context
         from ready_reader import MODEL
         self.assertEqual(MODEL,"claude-sonnet-5-6")
         quote="Can we pick photos for the Coorg trip this weekend?"
@@ -183,7 +183,7 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual([True,False],[x["focus"] for x in cards])
         self.assertEqual(("Résumé","","quote"),tuple(cards[0][s] for s in ("title","primary","layout")))
         view=dict(items=cards,collections=albums)
-        self.assertNotIn("quote",json.dumps(morning_context(view)))
+        self.assertNotIn("quote",json.dumps(schedule_context(view)))
         rearrange(view,[dict(ref="R1",layout="files",primary="photo",title="fake",focus=True),
                         dict(ref="C0",layout="hero",keywords=["fake"]),dict(ref="R9"),dict(ref="R1")])
         self.assertEqual([second,request],[x["quote"] for x in view["items"]])
@@ -191,24 +191,114 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual("hero",view["collections"][0]["layout"])
         self.assertEqual(["coorg"],view["collections"][0]["keywords"])
 
-    def test_morning_pass_once_in_ist_and_inside_daily_budget(self):
-        at=int(datetime(2026,12,26,1,30,tzinfo=timezone.utc).timestamp())
+    def test_five_hours_follows_the_last_check_across_midnight_and_restart(self):
+        from ready import TTL, COOLDOWN
+        self.assertEqual(TTL,18000)
+        at=int(datetime(2026,12,31,15,12,18,tzinfo=timezone.utc).timestamp())
         with tempfile.TemporaryDirectory() as work:
             path=Path(work)/"budget.json"
+            path.write_text(json.dumps([at-3000,at]))
             rate=Rate(path)
-            self.assertFalse(rate.morning(at-1))
-            self.assertTrue(rate.morning(at))
-            self.assertTrue(rate.morning(at+3600))
+            rate.start(at+1800,at)
+            self.assertEqual(at+TTL,rate.next_at)
+            self.assertFalse(rate.due(at+TTL-1))
+            self.assertTrue(rate.due(at+TTL))
+            self.assertEqual(rate.skip(at+TTL-1,at,True),"upcoming")
             rate.charge(at+3600)
-            self.assertFalse(Rate(path).morning(at+7200))
-            self.assertTrue(Rate(path).morning(at+86400))
-            rate.history=[at-1000*(n+1) for n in range(MAX_CALLS)]
-            self.assertFalse(rate.morning(at))
-            self.assertEqual("budget",rate.skip(at,0,True))
-            rate.history=[at-10]
-            self.assertFalse(rate.morning(at))
-            self.assertTrue(rate.morning(at+480))
-            self.assertEqual("cooldown",rate.skip(at,0,True))
+            restarted=Rate(path)
+            restarted.start(at+4000,at+3600)
+            self.assertEqual(at+TTL,restarted.next_at)
+            for k in range(1,26):
+                rate=Rate(path)
+                due=at+TTL*k
+                self.assertFalse(rate.due(due-1))
+                self.assertTrue(rate.due(due))
+                rate.charge(due+11,scheduled=True)
+                self.assertEqual(rate.next_at,due+TTL)
+                self.assertFalse(Rate(path).due(due+12))
+                self.assertEqual(rate.skip(due+11,0,True),"cooldown")
+                self.assertTrue(rate.eligible(due+11+COOLDOWN,0,True))
+
+    def test_no_catch_up_burst_and_manual_budget_cannot_block_the_clock(self):
+        from ready import TTL
+        with tempfile.TemporaryDirectory() as work:
+            path=Path(work)/"budget.json"
+            r=Rate(path)
+            r.start(NOW)
+            self.assertTrue(r.due(NOW))
+            r.charge(NOW,scheduled=True)
+            for i in range(MAX_CALLS):
+                r.charge(NOW+(i+1)*900)
+            self.assertEqual(r.skip(NOW+TTL,0,True),"budget")
+            self.assertTrue(r.due(NOW+TTL))
+            late=NOW+5*TTL+63
+            r.charge(late,scheduled=True)
+            self.assertEqual(Rate(path).next_at,NOW+6*TTL)
+            self.assertFalse(r.due(late+59))
+            r.charge(NOW+7*TTL-60,scheduled=True)
+            self.assertEqual(Rate(path).next_at,NOW+8*TTL)
+
+    def test_owner_and_two_clients_share_one_clock_and_one_answer(self):
+        import ready
+        from unittest.mock import Mock
+        from ready import FEED, PULSE, TTL, CONFIG
+        owner=Mock()
+        desk,box=owner.desk,owner.session.return_value
+        slot="2"*32
+        owner.desired.return_value=dict(slot=slot,mode="linked")
+        owner.closed.return_value=owner.detached.return_value=False
+        config=json.dumps(dict(enabled=True,version=1,key="a"*43,slot=slot,Gmail=True,WhatsApp=True))
+        initial=dict(version=1,updated=NOW,checked=NOW,items=[],connected=["Gmail","WhatsApp"],stale=False,parser=3)
+        data={(desk,CONFIG):config,(desk,FEED):json.dumps(initial).encode()}
+        def read(channel,name,limit): return data.get((channel,name))
+        def put(channel):
+            def write(name,body,overwrite):data[(channel,name)]=body
+            return write
+        owner.delete.side_effect=lambda channel,name:data.pop((channel,name),None)
+        desk.upload_blob.side_effect=put(desk)
+        box.upload_blob.side_effect=put(box)
+        with tempfile.TemporaryDirectory() as work, patch("ready.read",side_effect=read), \
+                patch("ready.encrypt",side_effect=lambda k,v,*_:json.dumps(v).encode()), \
+                patch("ready.decrypt",side_effect=lambda k,v:json.loads(v)), \
+                patch("ready.time.time",return_value=NOW+60) as clock, \
+                patch("ready.Rate",side_effect=lambda _:Rate(Path(work)/"budget.json")):
+            reader=Mock(return_value=([],{"Gmail":["no matches"],"WhatsApp":["no matches"]}))
+            worker=ready.Ready(owner,reader)
+            worker.run()
+            reader.assert_not_called()
+            self.assertEqual(json.loads(data[desk,FEED])["nextCheck"],NOW+TTL)
+            self.assertEqual(data[desk,FEED],data[box,FEED])
+            for channel in [desk,box]:data[channel,PULSE]=b"\2"
+            clock.return_value=NOW+1800
+            worker.run()
+            self.assertEqual(reader.call_count,1)
+            self.assertEqual(json.loads(data[box,FEED])["nextCheck"],NOW+TTL)
+            for channel in [desk,box]:data[channel,PULSE]=b"\2"
+            clock.return_value=NOW+TTL+5
+            worker.run()
+            self.assertEqual(reader.call_count,2)
+            self.assertEqual(json.loads(data[desk,FEED])["nextCheck"],NOW+2*TTL)
+            self.assertEqual(data[desk,FEED],data[box,FEED])
+            clock.return_value+=60
+            worker=ready.Ready(owner,reader)
+            worker.run()
+            self.assertEqual(reader.call_count,2)
+            # A scheduled pass runs without a pulse, even with both clients shut.
+            clock.return_value=NOW+2*TTL+1
+            reader.side_effect=ValueError("no connectors")
+            worker.run()
+            self.assertEqual(reader.call_count,3)
+            failed=json.loads(data[box,FEED])
+            self.assertTrue(failed["stale"])
+            self.assertEqual(failed["updated"],NOW+TTL+5)
+            self.assertEqual(failed["nextCheck"],NOW+3*TTL)
+            clock.return_value+=60
+            worker.run()
+            self.assertEqual(reader.call_count,3)
+            data[desk,CONFIG]=json.dumps({"enabled":False})
+            clock.return_value=NOW+3*TTL+20
+            worker.run()
+            self.assertEqual(reader.call_count,3)
 
     def test_worker_hands_off_only_phases_and_skips_without_recharging(self):
         import ready
@@ -252,7 +342,7 @@ class ReadyTests(unittest.TestCase):
             return dict(type=role,message=dict(content=[row]))
         use=event("assistant",type="tool_use",id="1",name=GM+"search_threads")
         result=event("user",type="tool_result",tool_use_id="1",content=text)
-        finish=dict(type="result",result=json.dumps(dict(items=[],collections=[suggestion],
+        finish=dict(type="result",modelUsage={"claude-sonnet-5-6":{"inputTokens":16}},result=json.dumps(dict(items=[],collections=[suggestion],
                     arrange=[dict(ref="R0",layout="quote")],phase="imaginary")))
         stream=Stream.__new__(Stream)
         stream.send=Mock()
@@ -263,6 +353,8 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual(["gmail"],phases)
         self.assertEqual([suggestion],albums)
         self.assertEqual("R0",arrange[0]["ref"])
+        stream.read=Mock(side_effect=[use,result,dict(finish,modelUsage={"unselected":{"inputTokens":12}})])
+        with self.assertRaises(ValueError): stream.extract(NOW-60,NOW,{"Gmail"})
         stream.read=Mock(side_effect=[event("assistant",type="tool_use",id="2",name=GM+"send_message")])
         with self.assertRaises(ValueError):
             stream.extract(NOW-60,NOW,{"Gmail"},phases.append)

@@ -229,14 +229,18 @@ class PersonalClaude:
         return self.authorized
 
     def __call__(self, records):
-        args = [self.binary,"--safe-mode","--print","--model","claude-opus-5-6","--tools","","--strict-mcp-config",
-                "--dangerously-skip-permissions","--effort","low","--no-chrome","--no-session-persistence","--disable-slash-commands",
-                "--output-format","text","--setting-sources",""]
+        from model_policy import SONNET, sonnet_reply
+        args = [self.binary,"--safe-mode","--print","--model",SONNET,"--tools","","--strict-mcp-config",
+                "--permission-mode","dontAsk","--effort","low","--no-chrome","--no-session-persistence","--disable-slash-commands",
+                "--output-format","json","--setting-sources",""]
         response = subprocess.run(args,input=prompt(records).encode(),env=self.environment,
             capture_output=True,check=True,timeout=55)
-        if len(response.stdout)>8192:
+        if len(response.stdout)>65536:
             raise ValueError("Large model reply")
-        return choices(response.stdout.decode(),records)
+        result = json.loads(response.stdout)
+        if not sonnet_reply(result) or not isinstance(result.get("result"),str) or len(result["result"])>8192:
+            raise ValueError("No verified Sonnet response")
+        return choices(result["result"],records)
 
 
 class Sorter:
@@ -359,13 +363,14 @@ def main():
     search=PhotoWorker(host)
     threading.Thread(target=search.run,name="photo-search",daemon=True).start()
     while True:
+        # A busy classification queue must not starve a scheduled Ready check.
+        try:
+            ready.run()
+        except Exception as exc:
+            print("Ready retry",type(exc).__name__,flush=True)
         try:
             delay = 2 if worker.run() else 9
             if delay > 2:
-                try:
-                    ready.run()
-                except Exception as exc:
-                    print("Ready retry",type(exc).__name__,flush=True)
                 try:
                     mobile.run()
                 except Exception as exc:

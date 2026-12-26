@@ -4,7 +4,6 @@ Only the owner may enable sources or authorize the linked slot. Phone requests
 carry one byte, never a model prompt, arbitrary URL or filesystem path.
 """
 from base64 import urlsafe_b64decode
-from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,7 @@ import re
 import time
 
 from ready_reader import read_context
-from requests_index import IST, collections, confirmed, due_date, inspect_form, presentation, requirements, safe_text
+from requests_index import collections, confirmed, due_date, inspect_form, presentation, requirements, safe_text
 
 DAY = 86400
 MAX_CALLS = 5
@@ -24,7 +23,7 @@ CONFIG = "ready/settings"
 BINDING = b"pocket-sift/2/ready/1/view"
 ACTIVITY = "ready/activity"
 ACTIVITY_BINDING = b"pocket-sift/2/ready/1/activity"
-PHASES = {"connecting","gmail","whatsapp","review","forms","preparing","budget","cooldown","current"}
+PHASES = {"connecting","gmail","whatsapp","review","forms","preparing","budget","cooldown","current","upcoming"}
 PARSER = 3
 
 
@@ -86,7 +85,7 @@ def merge_collections(old,new,now,sources):
     return list(result.values())[:6]
 
 
-def morning_context(view):
+def schedule_context(view):
     cards=[dict(ref=f"R{i}",title=row["title"],dueDate=row.get("dueDate",""),
                 needs=[n["kind"] for n in row["needs"]],form=bool(row["form"]))
            for i,row in enumerate(view.get("items",[])) if safe_text(row["title"])]
@@ -136,30 +135,65 @@ def refresh_questions(view, inspect=inspect_form):
 
 
 class Rate:
+    """One five-hour clock on the VM. Clients observe the same encrypted result.
+
+    The old file held a list of check times. Keep those usage records and
+    start the first interval from the last check, without re-reading any mail.
+    """
     def __init__(self, path):
-        self.path=Path(path)
-        self.history=json.loads(self.path.read_bytes()) if self.path.exists() else []
+        self.path = Path(path)
+        value = json.loads(self.path.read_bytes()) if self.path.exists() else {}
+        if isinstance(value, list):
+            value = {"history": value}
+        self.history = value.get("history", [])
+        self.scheduled = value.get("scheduled", 0)
+        self.next_at = value.get("next", 0)
+
+    def save(self):
+        tmp = self.path.with_suffix(".part")
+        tmp.write_text(json.dumps(dict(history=self.history, scheduled=self.scheduled, next=self.next_at)),
+                       encoding="ascii")
+        os.replace(tmp, self.path)
+
+    def start(self, now, checked=0):
+        if 0 < self.next_at <= now + TTL + COOLDOWN:
+            return
+        prior = max((t for t in [*self.history, self.scheduled, checked] if 0 < t <= now), default=0)
+        self.next_at = prior + TTL if prior else now
+        self.save()
+
+    def due(self, now):
+        return now >= self.next_at
 
     def eligible(self, now, last, force):
-        return not self.skip(now,last,force)
-
-    def morning(self,now):
-        local=datetime.fromtimestamp(now,IST)
-        start=local.replace(hour=7,minute=0,second=0,microsecond=0).timestamp()
-        return now>=start and not any(t>=start for t in self.history) and self.eligible(now,0,True)
+        return not self.skip(now, last, force)
 
     def skip(self, now, last, force):
+        # Manual checks cannot consume or postpone the next scheduled slot.
         calls = [v for v in self.history if v > now-DAY]
-        if len(calls)>=MAX_CALLS:return "budget"
-        if calls and now-calls[-1]<COOLDOWN:return "cooldown"
-        if not force and last and now-last<TTL:return "current"
+        if max([self.scheduled, *calls]) > max(0, now-COOLDOWN):
+            return "cooldown"
+        if not force and last and now-last < TTL:
+            return "current"
+        if 0 < self.next_at-now <= COOLDOWN:
+            return "upcoming"
+        if len(calls) >= MAX_CALLS:
+            return "budget"
         return ""
 
-    def charge(self, now):
-        self.history=[t for t in self.history if t>now-DAY]+[now]
-        tmp=self.path.with_suffix(".part")
-        tmp.write_text(json.dumps(self.history), encoding="ascii")
-        os.replace(tmp,self.path)
+    def charge(self, now, *, scheduled=False):
+        self.history = [t for t in self.history if t > now-DAY]
+        if scheduled:
+            # Reserve before inference. A restart or a late poll must neither
+            # replay a billable call nor run all the missed slots in a burst.
+            anchor = self.next_at or now
+            self.scheduled = now
+            self.next_at = anchor + ((now-anchor)//TTL + 1)*TTL
+            if self.next_at-now < COOLDOWN:
+                self.next_at += TTL
+        else:
+            self.history.append(now)
+        self.save()
 
 
 def read(container, name, limit):
@@ -202,15 +236,17 @@ class Ready:
         box=self.linked(slot) if slot else None
         mobile=read(box,PULSE,1) if box else None
         fresh=box is not None and slot!=self.previous_slot
-        morning=self.rate.morning(now)
-        if owner is None and mobile is None and not fresh and not morning:return
+        if owner is None and mobile is None and not fresh and not self.rate.due(now):return
         for channel,request in ((self.desk,owner),(box,mobile)):
             if channel and request is not None:self.host.delete(channel,PULSE)
         view=decrypt(key,read(self.desk,FEED,196608))
         last=view.get("updated",0)
-        force=morning or b"\2" in (owner,mobile)
-        requested=morning or owner in (b"\1",b"\2") or mobile in (b"\1",b"\2")
-        skip=self.rate.skip(now,last,force) if requested else ""
+        checked=max(last,view.get("checked",0))
+        self.rate.start(now, checked)
+        scheduled=self.rate.due(now)
+        force=b"\2" in (owner,mobile)
+        requested=scheduled or owner in (b"\1",b"\2") or mobile in (b"\1",b"\2")
+        skip=self.rate.skip(now,checked,force) if requested and not scheduled else ""
         need=requested and not skip
         phase=None
 
@@ -237,8 +273,11 @@ class Ready:
         try:
             repaired=refresh_questions(view,inspect)
             if need:
-                self.rate.charge(now)
-                since=max(now-10*DAY, last-4*3600) if last else now-7*DAY
+                self.rate.charge(now,scheduled=scheduled)
+                # Scan the delta with a short overlap for late messages. A
+                # source outage keeps the previous complete checkpoint.
+                through=view.get("through",last if not view.get("stale") else 0)
+                since=max(now-10*DAY, through-30*60) if through else now-7*DAY
                 records={}
                 items=[]
                 suggestions=[]
@@ -249,7 +288,7 @@ class Ready:
                     progress("connecting")
                     if self.reader is read_context:
                         rows,records=self.reader(since,now,sources,progress=progress,suggestions=suggestions,
-                            existing=morning_context(view) if morning else None,arrange=arrangement)
+                            existing=schedule_context(view) if scheduled else None,arrange=arrangement)
                     else:
                         rows,records=self.reader(since,now,sources)
                     records={k:v for k,v in records.items() if k in sources and v}
@@ -258,14 +297,14 @@ class Ready:
                     items=confirmed(rows,records,now,inspect)
                     progress("preparing")
                     albums=collections(suggestions,records,now)
-                    if morning:rearrange(view,arrangement)
-                    view=dict(version=1,parser=PARSER,updated=now,checked=now,
+                    if scheduled:rearrange(view,arrangement)
+                    view=dict(version=1,parser=PARSER,updated=now,checked=now,through=now if set(records)==sources else through,
                               connected=sorted(records),stale=set(records)!=sources,
                               items=merge(view.get("items",[]),items,now,sources),
                               collections=merge_collections(view.get("collections",[]),albums,now,sources))
                 except Exception as exc:
                     print("Ready unavailable",type(exc).__name__,flush=True)
-                    view=dict(version=1,parser=PARSER,updated=last,checked=now,connected=[],stale=True,
+                    view=dict(version=1,parser=PARSER,updated=last,checked=now,through=through,connected=[],stale=True,
                               items=merge(view.get("items",[]),[],now,sources),
                               collections=merge_collections(view.get("collections",[]),[],now,sources))
                 print("Ready scan",len(records),"sources",len(items),"verified requests",flush=True)
@@ -276,10 +315,15 @@ class Ready:
             view["connected"]=sorted(set(view.get("connected",[])).intersection(sources))
             view["items"]=merge(view.get("items",[]),[],now,sources)
             view["collections"]=merge_collections(view.get("collections",[]),[],now,sources)
+            changed=need or repaired or view.get("nextCheck")!=self.rate.next_at
+            view["nextCheck"]=self.rate.next_at
             payload=encrypt(key,view)
-            if need or repaired:
+            if changed:
                 self.desk.upload_blob(FEED,payload,overwrite=True)
-            if box and (need or repaired or fresh or mobile or owner) and self.linked(slot) is not None:
+            if box and (changed or fresh or mobile or owner) and self.linked(slot) is not None:
+                # An interrupted phone delivery is retried from the owner feed,
+                # without a second call to Sonnet or either connector.
+                self.previous_slot=None
                 box.upload_blob(FEED,payload,overwrite=True)
                 self.previous_slot=slot
         finally:

@@ -10,10 +10,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.dheeraj.pocket.ui.openFile
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.ZonedDateTime
+import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.time.Duration
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -94,19 +93,19 @@ internal fun ReadyScreen(store: PocketStore, open: (String)->Unit, use: (PocketF
     }
     val date=remember(selected) { selected.takeIf { it.isNotBlank() }?.let(LocalDate::parse) }
     val formatter=remember { DateTimeFormatter.ofPattern("EEE, d MMM",Locale.ENGLISH) }
-    LifecycleResumeEffect(sync.anywhere) {
+    val current by rememberUpdatedState(view)
+    LifecycleResumeEffect(sync.anywhere,view.available,view.enabled) {
         today=LocalDate.now()
         val task=scope.launch {
-            val india=ZoneId.of("Asia/Kolkata")
-            if (sync.anywhere && view.available && System.currentTimeMillis()/1000L-view.checked>900) client.refresh(observe=true)
+            val connected=sync.anywhere && view.available && view.enabled
+            if (connected && System.currentTimeMillis()/1000L-view.checked>900) client.refresh(observe=true)
             while (isActive) {
-                val now=ZonedDateTime.now(india)
-                val slot=now.toLocalDate().atTime(7,10).atZone(india).let { if (it.isAfter(now)) it else it.plusDays(1) }
-                val midnight=LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault())
-                val morning=slot.isBefore(midnight)
-                delay(Duration.between(now,if (morning) slot else midnight).toMillis().coerceAtLeast(2000))
+                val now=Instant.now()
+                val midnight=LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+                val read=if (connected) current.observeAt(now.epochSecond) else Long.MAX_VALUE
+                delay((minOf(read,midnight)*1000L-now.toEpochMilli()).coerceAtLeast(2000L))
                 today=LocalDate.now()
-                if (sync.anywhere && morning) client.refresh(observe=true)
+                if (connected && read<=midnight) client.refresh(observe=true)
             }
         }
         onPauseOrDispose { task.cancel() }
@@ -153,13 +152,16 @@ internal fun ReadyScreen(store: PocketStore, open: (String)->Unit, use: (PocketF
             destination.launch(if (resized) file.name.substringBeforeLast('.')+"-upload.jpg" else file.name)
         }
     }
+    var consumedRefresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(refresh,sync.anywhere) {
         if (!sync.anywhere) return@LaunchedEffect
+        val manual=refresh!=consumedRefresh
+        consumedRefresh=refresh
         checking=true
         try {
             client.local()
             val last=client.state.value.checked
-            val waiting=client.refresh(force=refresh>0)
+            val waiting=client.refresh(force=manual)
             if (waiting && client.state.value.checked==last) {
                 for (pause in longArrayOf(3,4,5,6,7,8,8,10,10,12,12,15,15,20,25,30)) {
                     delay(pause*1000)
@@ -190,7 +192,7 @@ internal fun ReadyScreen(store: PocketStore, open: (String)->Unit, use: (PocketF
                         val line=when {
                             !view.enabled -> "Suggestions paused"
                             view.note!=null -> "Saved on this phone"
-                            checking && activity!=null -> activity.label
+                            activity!=null && (checking || activity.running) -> activity.label
                             checking -> "Checking for updates"
                             activity?.running==false && System.currentTimeMillis()/1000-activity.at in 0..599 -> activity.label
                             summary.isNotBlank() -> summary
@@ -208,6 +210,21 @@ internal fun ReadyScreen(store: PocketStore, open: (String)->Unit, use: (PocketF
                 Box {
                     IconButton({ menu=true }) { Icon(Icons.Outlined.MoreHoriz,"Request options") }
                     DropdownMenu(menu,onDismissRequest={ menu=false }) {
+                        if (sync.anywhere && view.available && view.enabled) {
+                            Column(Modifier.padding(horizontal=16.dp,vertical=10.dp)) {
+                                Text("Sonnet 5.6 · Every 5 hours",style=t.labelLarge,color=c.onSurface)
+                                if (view.nextCheck>0) {
+                                    val at=view.nextCheck*1000L
+                                    val label=if (at>System.currentTimeMillis()) {
+                                        val flags=DateUtils.FORMAT_SHOW_TIME or
+                                            (if (DateUtils.isToday(at)) 0 else DateUtils.FORMAT_SHOW_WEEKDAY)
+                                        "Next check " + DateUtils.formatDateTime(context,at,flags)
+                                    } else "Waiting for the latest check"
+                                    Text(label,style=t.bodySmall,color=c.onSurfaceVariant)
+                                }
+                            }
+                            HorizontalDivider(color=c.outlineVariant)
+                        }
                         DropdownMenuItem({ Text(if (adaptive) "Use fixed list" else "Use adaptive layout") },onClick={
                             menu=false
                             adaptive=!adaptive

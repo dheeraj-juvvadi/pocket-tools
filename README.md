@@ -39,7 +39,7 @@ If Android restarts Pocket while a save picker is open, Photo, Fit to size and t
 
 ### Photo and video sync with Sift
 
-Pocket and Pocket Lite 1.3.4 work with the separate Sift 1.4.5 app on macOS. Pocket Bar is optional.
+Pocket and Pocket Lite 1.3.5 work with the separate Sift 1.4.7 app on macOS. Pocket Bar is optional.
 
 **Excluded folders.** Sift keeps excluded locations out of discovery, folder monitoring, previews and transfers. Pocket Bar 1.2.1 checks the same local rules before offering a file to Sift or starting a download. Pocket removes withdrawn Mac items from search and discards unreferenced previews when the phone syncs. Files you saved yourself stay on the phone.
 
@@ -53,7 +53,7 @@ Pocket and Pocket Lite 1.3.4 work with the separate Sift 1.4.5 app on macOS. Poc
 
 **Save a photo.** Open a photo and tap **Save**. The button starts at **Save original**. Moving the quality, dimensions or size limit slider changes it to **Save copy** and shows the measured JPEG size. Reset restores the original option. On a remote photo, a copy uses the displayed preview. Request the original from the Mac for full resolution.
 
-**Ready** shows verified requests and upcoming deadlines above your chosen files. If your private worker is configured, you can enable Gmail and WhatsApp separately in Sift and authorise Ready for the paired phone. The morning check targets 07:00 in India, subject to the worker’s usage allowance. Open a request to see its source, matching files and upload requirements. Pocket can prepare a smaller JPEG for a size limit. You choose what to save or submit.
+**Ready** shows verified requests and upcoming deadlines above your chosen files. If your private worker is configured, you can enable Gmail and WhatsApp separately in Sift and authorise Ready for the paired phone. Sonnet 5.6 checks the selected sources every five hours on the VM, even with both devices asleep. The two devices share one result. **Ready → Request options** shows the next check in local time. A manual refresh leaves the schedule unchanged. Open a request to see its source, matching files and upload requirements. Pocket can prepare a smaller JPEG for a size limit. You choose what to save or submit.
 
 **Find it again.** Sift can send an encrypted search index through the private relay. Pocket searches received entries offline, including text, topics and indexed video moments. The file gallery can also match names, dates and available visual labels. Recognition is incremental. A file can appear before its text has been recognised. Optional smart sorting uses short masked hints and limits calls to the owner's Claude Code subscription. See the [relay notes](Relay/README.md).
 

@@ -42,6 +42,27 @@ class ReadyModelsTest {
         assertEquals(0,ReadyView.read(bundle,seal(body),"a".repeat(64).let { setOf(it) }).items.size)
     }
 
+    @Test fun scheduledCheckUsesServerTimeEvenAfterManualCheckAndRollsAcrossMidnight() {
+        val checked=java.time.Instant.parse("2026-12-31T21:57:00Z").epochSecond
+        val next=checked+18_000L
+        val bundle=ReadyBundle(key,emptyList(),emptySet())
+        val body=JSONObject().put("version",1).put("items",JSONArray()).put("updated",checked)
+            .put("checked",checked).put("connected",JSONArray().put("Gmail")).put("stale",false)
+        fun read()=ReadyView.read(bundle,seal(body),emptySet())
+        assertEquals(0L,read().nextCheck)
+        assertEquals(next+90,read().observeAt(checked+100))
+        body.put("nextCheck",next).put("checked",checked+2_500)
+        assertEquals(next,read().nextCheck)
+        assertEquals(next+90,read().observeAt(next-1))
+        assertEquals(next+151,read().observeAt(next+91))
+        assertEquals(next+1500,read().observeAt(next+600))
+        for (bad in listOf(-1L,checked,checked+86_400,Long.MAX_VALUE)) {
+            body.put("nextCheck",bad)
+            assertEquals(0L,read().nextCheck)
+        }
+        assertEquals(checked+900,ReadyView().observeAt(checked))
+    }
+
     @Test fun activityIsBoundedAndHasItsOwnLabelAndExpiry() {
         val phase=JSONObject().put("version",1).put("at",1000).put("phase","review")
         fun activity()=seal(phase,"ready/1/activity")
@@ -49,6 +70,8 @@ class ReadyModelsTest {
         assertNull(ReadyActivity.read(activity(),key,1600))
         assertNull(ReadyActivity.read(seal(phase),key,1000))
         assertNull(ReadyActivity.read(ByteArray(1025),key,1000))
+        phase.put("phase","upcoming")
+        assertEquals(false,ReadyActivity.read(activity(),key,1000)?.running)
         phase.put("phase","invented")
         assertNull(ReadyActivity.read(activity(),key,1000))
     }

@@ -92,6 +92,27 @@ class AgendaPlaybackTest {
         compose.onNodeWithText("Studio files").assertIsDisplayed()
     }
 
+    @Test fun readyMenuExplainsTheCloudScheduleAndShowsTheNextCheck() {
+        val nowSeconds=System.currentTimeMillis()/1000
+        val view=ReadyView(items=cards(),paired=true,available=true,sources=listOf("Gmail","WhatsApp"),
+            updated=nowSeconds,checked=nowSeconds,nextCheck=nowSeconds+18_000L)
+        compose.setContent {
+            PocketTheme(dark=inspect!="light") {
+                Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    ReadyBoard(viewModel<PocketStore>(),{},{},view,SyncState(anywhere=true))
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Request options").performClick()
+        compose.onNodeWithText("Sonnet 5.6 · Every 5 hours").assertIsDisplayed()
+        compose.onNodeWithText("Next check ",substring=true).assertIsDisplayed()
+        if (inspect=="schedule") {
+            compose.waitUntil(120000) {
+                compose.onAllNodesWithText("Sonnet 5.6 · Every 5 hours").fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
     @Test fun localVideoUsesTheSamePlayerAsTheGallery() {
         assumeTrue(Build.VERSION.SDK_INT>=29)
         val resolver=app.contentResolver
