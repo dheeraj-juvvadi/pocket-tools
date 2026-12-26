@@ -1,5 +1,6 @@
 package dev.dheeraj.pocket.sync
 
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Surface
@@ -46,6 +47,7 @@ class ReadyAgendaAndroidTest {
     }
 
     @Test fun calendarRollsAcrossTheYearAndKeepsUndatedRequests() {
+        Log.i("ReadyTest","Mount calendar")
         val view=ReadyView(items=cards(),paired=true,available=true,sources=listOf("Gmail","WhatsApp"),
             updated=System.currentTimeMillis()/1000,checked=System.currentTimeMillis()/1000)
         compose.setContent {
@@ -70,19 +72,24 @@ class ReadyAgendaAndroidTest {
                 compose.onAllNodesWithText("By date").fetchSemanticsNodes().isNotEmpty() }
             return
         }
+        Log.i("ReadyTest","Next month")
         compose.onNodeWithContentDescription("Next month").performClick()
         compose.waitForIdle()
         shown(month.plusMonths(1)).assertIsDisplayed()
+        Log.i("ReadyTest","Previous month")
         compose.onNodeWithContentDescription("Previous month").performClick()
         compose.waitForIdle()
         shown(month).assertIsDisplayed()
+        Log.i("ReadyTest","Filter requests")
         compose.onNodeWithContentDescription("2 requests due",substring=true).performClick()
         compose.onNodeWithText("Show all").assertIsDisplayed().performClick()
+        Log.i("ReadyTest","Scroll to undated request")
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Studio files"))
         compose.onNodeWithText("Studio files").assertIsDisplayed()
     }
 
     @Test fun readyMenuExplainsTheCloudScheduleAndShowsTheNextCheck() {
+        Log.i("ReadyTest","Open schedule menu")
         var opened: String? = null
         val nowSeconds=System.currentTimeMillis()/1000
         val view=ReadyView(items=cards(),paired=true,available=true,sources=listOf("Gmail","WhatsApp"),
@@ -107,5 +114,6 @@ class ReadyAgendaAndroidTest {
         compose.onNodeWithText("Sync settings").performClick()
         compose.onNodeWithText("Next check ",substring=true).assertDoesNotExist()
         compose.runOnIdle { assertEquals("sift",opened) }
+        Log.i("ReadyTest","Schedule menu closed")
     }
 }

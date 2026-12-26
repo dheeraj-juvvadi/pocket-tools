@@ -29,8 +29,16 @@ def lost_emulator(log: str) -> bool:
     before, after = log[:failures[0].start()], log[failures[0].end():]
     # Gradle may reprint its task heading after the last progress report.
     # Do not ignore any other intervening lines, including application output.
-    if not re.search(rf"Tests {received}/{expected} completed\. \(\d+ skipped\) \(0 failed\)\s*"
-                     r"(?:^> Task :app:connectedLiteDebugAndroidTest\s*)?\Z", before, re.MULTILINE):
+    progress = re.search(rf"Tests (\d+)/{expected} completed\. \((\d+) skipped\) \(0 failed\)\s*"
+                         r"(?:^> Task :app:connectedLiteDebugAndroidTest\s*)?\Z", before, re.MULTILINE)
+    if not progress:
+        return False
+    # The incomplete-run diagnostic excludes skipped cases, while Gradle's
+    # progress count includes them. Confirm every skip in the test output.
+    completed, skipped = map(int, progress.groups())
+    if completed >= expected or completed - skipped != received or skipped != len(
+        re.findall(r"^.+ > .+\[.+\] SKIPPED[ \t]*$", before, re.MULTILINE)
+    ):
         return False
     if re.search(r"\([1-9]\d* failed\)", before):
         return False

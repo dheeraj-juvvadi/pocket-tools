@@ -88,24 +88,27 @@ jobs:
     if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Keep the calendar, player and gallery on a fresh virtual device. The
-    # previous AVD repeatedly went offline after the first 80 media tests.
-    # These complementary runner filters also include newly added tests.
+    # Keep Ready on a fresh AVD. The default Linux GLES translator repeatedly
+    # lost the whole device during the month change. Exercise that surface
+    # with ANGLE, with the same assertions, API level and APK as the gallery.
     strategy:
       fail-fast: false
       matrix:
         include:
           - suite: gallery
-            filter: package
+            gpu: swiftshader
             required: >-
               ScreenshotSyncAndroidTest RecallIndexAndroidTest MediaCatalogAndroidTest
               GalleryVideoAndroidTest PhotoDeliveryAndroidTest LegacyReceiptAndroidTest
               PhoneDigestAndroidTest PhotoSaveAndroidTest MediaPagingAndroidTest
-              GalleryRenderingAndroidTest ReadyAgendaAndroidTest
-              localVideoUsesTheSamePlayerAsTheGallery calendarRollsAcrossTheYearAndKeepsUndatedRequests
+              GalleryRenderingAndroidTest localVideoUsesTheSamePlayerAsTheGallery
+          - suite: ready
+            gpu: swangle
+            required: >-
+              ReadyAgendaAndroidTest calendarRollsAcrossTheYearAndKeepsUndatedRequests
               readyMenuExplainsTheCloudScheduleAndShowsTheNextCheck
           - suite: tools
-            filter: notPackage
+            gpu: swiftshader
             required: >-
               ScannerRoundTripTest PhotoFilesAndroidTest PhotoRestoreTest
               FitScreenAndroidTest FitRestoreTest ToolSearchAndroidTest
@@ -136,10 +139,10 @@ jobs:
           disable-linux-hw-accel: false
           disable-animations: true
           emulator-options: >-
-            -accel on -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -no-audio
+            -accel on -no-window -gpu ${{ matrix.gpu }} -feature -Vulkan -no-snapshot -no-audio
             -no-boot-anim -camera-back none -no-metrics
           working-directory: Android
-          script: bash ../scripts/ci/device-tests.sh ${{ matrix.filter }}
+          script: bash ../scripts/ci/device-tests.sh ${{ matrix.suite }}
 
       - name: Fail unless the emulator disconnected without a test failure
         if: steps.device.outcome == 'failure'

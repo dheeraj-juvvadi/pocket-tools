@@ -28,6 +28,14 @@ class DisconnectTests(unittest.TestCase):
         for other in ("Unexpected failure", heading + " FAILED", "> Task :app:assembleLiteDebug", heading + "\nError"):
             self.assertFalse(lost_emulator(report.replace(heading,other)),other)
 
+    def test_ignored_cases_are_accounted_for_but_never_subtracted_twice(self):
+        skips = "Test > api28[AVD] SKIPPED \nTest > benchmark[AVD] SKIPPED \n"
+        report = disconnected(36).replace("(0 skipped)", "(2 skipped)").replace("received 36","received 34")
+        self.assertTrue(lost_emulator(skips+report))
+        self.assertFalse(lost_emulator(report))
+        self.assertFalse(lost_emulator(skips+report.replace("received 34","received 36")))
+        self.assertFalse(lost_emulator(skips+report.replace("received 34","received 33")))
+
     def test_real_failure_wins_even_if_the_emulator_also_disappears(self):
         for detail in ("java.lang.AssertionError", "AssertionFailedError", "FATAL EXCEPTION",
                        "Process crashed", "Test timed out", "INSTRUMENTATION_STATUS_CODE: -2",
