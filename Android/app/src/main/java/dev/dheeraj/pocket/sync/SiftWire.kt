@@ -41,6 +41,9 @@ internal class SiftWire private constructor(
 ) : Closeable {
     var version: String? = null
         private set
+    var supportsMedia = false
+        private set
+    private var relay = false
     private val input = DataInputStream(socket.inputStream.buffered(64 * 1024))
     private val output = DataOutputStream(socket.outputStream.buffered(64 * 1024))
     override fun close() { runCatching { socket.close() } }
@@ -78,8 +81,10 @@ internal class SiftWire private constructor(
 
     fun authenticate(link: SiftLink, secret: String? = null, phone: String = "Android"): SiftLink {
         val msg = frame(if (secret != null) "pair" else "auth").put("access", link.access)
-        if (secret != null) msg.put("secret", secret).put("device", phone.take(48))
+        if (secret != null) msg.put("secret", secret).put("device", phone.take(48)).put("mail", link.relay?.mail())
+        relay = link.relay != null
         val hello = request(msg)
+        supportsMedia=hello.optBoolean("media",false)
         version = hello.optString("version").takeIf { it.length == 36 }
         val name = hello.getString("device").filter { it.isLetterOrDigit() || it in " ._-()’'" }.trim()
         return link.updated(address, name.ifEmpty { "Mac" })
@@ -148,6 +153,44 @@ internal class SiftWire private constructor(
         return true
     }
 
+    fun confirm(hashes: List<String>) {
+        if (relay && hashes.isNotEmpty()) request(frame("confirm").put("hashes", JSONArray(hashes)))
+    }
+
+    fun beginMedia() = supportsMedia && request(frame("begin-media")).optBoolean("added")
+    fun pushPage(data: ByteArray) {
+        require(data.size in 1..MediaCatalog.PAGE_LIMIT)
+        send(frame("phone-catalog").put("size",data.size))
+        output.write(data)
+        require(reply().getString("status") == "ok")
+    }
+    fun nextPage(): ByteArray? {
+        val size = request(frame("mac-catalog")).getInt("size")
+        if (size == 0) return null
+        require(size in 1..MediaCatalog.PAGE_LIMIT)
+        return ByteArray(size).also { input.readFully(it) }
+    }
+    fun pageAccepted() { request(frame("mac-accepted")) }
+    fun original(query: MediaRange): ByteArray {
+        val size = request(frame("mac-original").put("range",JSONObject(String(query.json())))).getInt("size")
+        require(size in 8..MediaRange.LIMIT)
+        return ByteArray(size).also { input.readFully(it) }
+    }
+    fun requests(): List<MediaRange> {
+        val rows = request(frame("phone-wanted")).getJSONArray("ranges")
+        require(rows.length() <= 20)
+        return List(rows.length()) { i ->
+            val row = rows.getJSONObject(i)
+            MediaRange(row.getString("id"),row.getLong("offset"))
+        }
+    }
+    fun share(query: MediaRange,data: ByteArray) {
+        require(data.size in 8..MediaRange.LIMIT)
+        send(frame("phone-original").put("range",JSONObject(String(query.json()))).put("size",data.size))
+        output.write(data)
+        require(reply().getString("status")=="ok")
+    }
+
     fun finish(received: Int) { request(frame("end").put("received", received)) }
     fun forget() { request(frame("forget")) }
 
@@ -163,8 +206,8 @@ internal class SiftWire private constructor(
                 try {
                     bind(tcp)
                     tcp.tcpNoDelay = true
-                    tcp.soTimeout = 5000
-                    tcp.connect(InetSocketAddress(target.host, target.port), 2300)
+                    tcp.soTimeout = if (link.relay == null) 5000 else 1600
+                    tcp.connect(InetSocketAddress(target.host, target.port), if (link.relay == null) 2300 else 650)
                     val tls = context.socketFactory.createSocket(tcp, target.host, target.port, true) as SSLSocket
                     tls.enabledProtocols = tls.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
                     tls.startHandshake()

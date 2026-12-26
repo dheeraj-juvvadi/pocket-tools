@@ -172,6 +172,7 @@ fun SettingsScreen(store: PocketStore, engine: DownloadEngine, back: () -> Unit,
     val qualities = listOf(0 to "Best", 2160 to "4K", 1080 to "1080p", 720 to "720p", 480 to "480p")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Settings", back)
+        dev.dheeraj.pocket.update.UpdateRow(store.updates)
         @Composable fun Label(title: String) =
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 5.dp))
         Label("Appearance")
@@ -208,8 +209,8 @@ fun SettingsScreen(store: PocketStore, engine: DownloadEngine, back: () -> Unit,
             .clickable { open("sift") }.heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) {
             PocketArt("sift", Modifier.size(45.dp))
             Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                Text("Screenshot sync", style = MaterialTheme.typography.titleSmall)
-                Text("Sift on Mac", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                Text("Photo & video sync", style = MaterialTheme.typography.titleSmall)
+                Text("Connect with Sift on Mac", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
             }
             Icon(Icons.Outlined.ChevronRight, null, tint = c.outline)
         }

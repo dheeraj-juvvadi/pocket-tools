@@ -123,7 +123,7 @@ internal fun ScreenshotActionRow(
     }
 }
 
-private fun Context.openWebLink(value: String) {
+internal fun Context.openWebLink(value: String) {
     val target = Uri.parse(value)
     if (target.scheme !in setOf("http", "https") || target.host.isNullOrEmpty() || target.userInfo != null) return
     val intent = Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE)
@@ -136,7 +136,7 @@ private fun Context.openWebLink(value: String) {
     }
 }
 
-private fun Context.copyValue(value: String) {
+internal fun Context.copyValue(value: String) {
     val clip = ClipData.newPlainText("Pocket", value)
     // The screenshot can contain a private code. Suppress system clipboard previews on supported devices.
     clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }

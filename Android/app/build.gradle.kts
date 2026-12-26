@@ -1,7 +1,19 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Owner builds opt into the signed distribution channel. Only a read-only URL
+// and a public verification key enter the APK. There is no upload credential.
+val releaseHome = file(providers.environmentVariable("POCKET_RELEASE_HOME").orNull
+    ?: (System.getProperty("user.home") + "/.local/share/pocket-tools"))
+val feedConfig = releaseHome.resolve("feeds.json").takeIf { it.isFile }?.let { JsonSlurper().parse(it) as Map<*,*> }
+val endpoint = feedConfig?.let { "https://" + it["account"] + ".blob.core.windows.net/" + it["prefix"] + "-apps/" } ?: ""
+val access = feedConfig?.get("apps")?.toString().orEmpty()
+val verifyKey = if (feedConfig == null) "" else releaseHome.resolve("signing/android.pub").readText().trim()
+require(listOf(endpoint,access,verifyKey).all { it.all { c -> c.isLetterOrDigit() || c in "/-=+&%_.:" } })
 
 android {
     namespace = "dev.dheeraj.pocket"
@@ -11,8 +23,11 @@ android {
         applicationId = "dev.dheeraj.pocket"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 4
+        versionName = "1.2"
+        buildConfigField("String", "UPDATE_ROOT", "\"" + endpoint + "\"")
+        buildConfigField("String", "UPDATE_READ", "\"" + access + "\"")
+        buildConfigField("String", "UPDATE_KEY", "\"" + verifyKey + "\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     flavorDimensions += "edition"

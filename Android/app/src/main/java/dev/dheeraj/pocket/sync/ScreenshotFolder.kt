@@ -19,13 +19,13 @@ import kotlinx.coroutines.CancellationException
 internal data class LocalShot(val uri: Uri, val size: Long, val date: Long, val format: String)
 internal data class FolderListing(val files: List<LocalShot>, val oversized: Int = 0)
 
-/** Keep a single user-picked folder grant. Do not recursively upload subfolders or ask for a
- * photo library permission. On recent Android versions only read access to this tree is needed. */
+/** One explicitly selected folder or, separately, the Android media grant. */
 internal class ScreenshotFolder(private val context: Context, val tree: Uri) {
+    val allMedia get() = tree == PhoneMedia.pictures
     private val resolver: ContentResolver get() = context.contentResolver
     private val parent get() = DocumentsContract.getTreeDocumentId(tree)
     private val folder get() = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
-    val children: Uri get() = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
+    val children: Uri get() = if (allMedia) PhoneMedia.pictures else DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
 
     fun retain() {
         try {
@@ -35,15 +35,16 @@ internal class ScreenshotFolder(private val context: Context, val tree: Uri) {
         } catch (_: Exception) { throw SyncFailure(SyncIssue.Folder) }
     }
 
-    fun release() { runCatching { resolver.releasePersistableUriPermission(tree, flags) } }
+    fun release() { if (allMedia) return; runCatching { resolver.releasePersistableUriPermission(tree, flags) } }
 
-    fun name(): String = runCatching {
+    fun name(): String = if (allMedia) "Photos & videos" else runCatching {
         resolver.query(folder, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
     }.getOrNull()?.take(80) ?: "Screenshots"
 
     fun list(check: () -> Unit = {}): FolderListing {
+        if (allMedia) return PhoneMedia(context).screenshots(check)
         val files = ArrayList<LocalShot>()
         val screenshotAlbum = isCaptureName(name())
         var oversized = 0
@@ -83,7 +84,7 @@ internal class ScreenshotFolder(private val context: Context, val tree: Uri) {
             throw SyncFailure(SyncIssue.Invalid)
         }
         val modern = Build.VERSION.SDK_INT >= 29
-        val target = if (modern) {
+        val target = (if (modern) {
             val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, shot.name)
@@ -93,9 +94,20 @@ internal class ScreenshotFolder(private val context: Context, val tree: Uri) {
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             resolver.insert(collection, values)
+        } else if (allMedia) {
+            @Suppress("DEPRECATION")
+            val album = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),"Sift")
+            if (!album.isDirectory && !album.mkdirs()) throw SyncFailure(SyncIssue.Write)
+            val output = File(album,shot.name)
+            if (output.exists()) throw SyncFailure(SyncIssue.Write)
+            resolver.insert(PhoneMedia.pictures,ContentValues().apply {
+                put("_data",output.path)
+                put("_display_name",shot.name)
+                put("mime_type",shot.mime)
+            })
         } else {
             DocumentsContract.createDocument(resolver, folder, shot.mime, shot.name)
-        } ?: throw SyncFailure(SyncIssue.Write)
+        }) ?: throw SyncFailure(SyncIssue.Write)
         var complete = false
         try {
             resolver.openOutputStream(target, "w")?.use { sink ->
@@ -117,7 +129,7 @@ internal class ScreenshotFolder(private val context: Context, val tree: Uri) {
             return target
         } finally {
             if (!complete) runCatching {
-                if (modern) resolver.delete(target, null, null) else DocumentsContract.deleteDocument(resolver, target)
+                if (modern || allMedia) resolver.delete(target, null, null) else DocumentsContract.deleteDocument(resolver, target)
             }
         }
     }
@@ -139,7 +151,7 @@ internal class ScreenshotFolder(private val context: Context, val tree: Uri) {
     companion object {
         private val flags get() = Intent.FLAG_GRANT_READ_URI_PERMISSION or
             (if (Build.VERSION.SDK_INT < 29) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-        private val screenNames = listOf("screenshot","screen shot","screen-shot","screen_shot","screencapture",
+        internal val screenNames = listOf("screenshot","screen shot","screen-shot","screen_shot","screencapture",
             "screen capture","screen_capture","longshot","capture d’écran","capture d'écran","captura de pantalla",
             "bildschirmfoto","スクリーンショット","截屏","屏幕截图","스크린샷","tangkapan layar","captura de tela")
         internal fun isCaptureName(value: String): Boolean {

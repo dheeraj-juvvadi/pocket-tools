@@ -3,7 +3,6 @@ package dev.dheeraj.pocket.sync
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.util.Base64
 import org.json.JSONObject
 
@@ -14,13 +13,16 @@ private val TOKEN = Regex("[a-zA-Z0-9_-]{43}")
 internal enum class SyncIssue(val text: String) {
     Code("Use the code in Sift’s Pocket sync window."),
     Denied("This link expired or was disconnected. Make a new code in Sift."),
+    Internet("No connection to the encrypted relay. Your files will retry when you’re online."),
+    Full("The encrypted queue is full. Open Sift to receive files, then try again."),
+    Pairing("Still waiting for Sift. Keep its pairing window open and try Recover connection."),
     Offline("Can’t reach Sift. Open it on your Mac and check that both devices are on the same Wi-Fi or private network."),
     Identity("This Mac’s identity has changed. No files were sent. Reconnect from Sift."),
     Storage("Sift couldn’t save a file. Check the Pictures folder and free space on your Mac."),
     Folder("Can’t read the selected folder. Choose your Screenshots folder again."),
-    Write("Couldn’t save a screenshot. Check available space and folder access."),
+    Write("Couldn’t save a file. Check available space and folder access."),
     Invalid("The transfer couldn’t be verified. Your originals are safe. Try again."),
-    Version("Update Sift and Pocket to sync these screenshots.")
+    Version("Update Sift and Pocket to sync these files.")
 }
 internal class SyncFailure(val issue: SyncIssue) : IOException(issue.text)
 
@@ -41,28 +43,31 @@ internal data class SiftAddress(val host: String, val port: Int) {
  * per-installation token, never the pairing QR or credentials in a link handler or activity extras. */
 internal class SiftLink(
     val pin: String, val access: String, val addresses: List<SiftAddress>, val name: String = "Mac",
+    val relay: RelayLink? = null,
 ) {
+    val mediaSlot get() = relay?.slot ?: digest(access).take(16).joinToString("") { "%02x".format(it) }
     val service get() = "Sift-" + pin.take(12)
     init {
         require(TOKEN.matches(pin) && TOKEN.matches(access))
-        require(addresses.size in 1..6)
+        require(addresses.size in 1..6 || (addresses.isEmpty() && relay != null))
     }
 
     fun updated(address: SiftAddress, label: String = name) = SiftLink(
-        pin, access, (listOf(address) + addresses).distinct().take(6), label.take(60)
+        pin, access, (listOf(address) + addresses).distinct().take(6), label.take(60), relay
     )
 
     fun encode(): String = JSONObject().put("pin", pin).put("access", access).put("name", name)
+        .put("relay",relay?.json())
         .put("hosts", addresses.joinToString(",") { it.host + ":" + it.port }).toString()
 
     companion object {
         fun decode(raw: String?): SiftLink? = runCatching {
             if (raw == null) return null
             val obj = JSONObject(raw)
-            val addresses = obj.getString("hosts").split(',').map {
+            val addresses = obj.getString("hosts").split(',').filter { it.isNotEmpty() }.map {
                 SiftAddress(it.substringBefore(':'), it.substringAfter(':').toInt())
             }
-            SiftLink(obj.getString("pin"), obj.getString("access"), addresses, obj.getString("name"))
+            SiftLink(obj.getString("pin"), obj.getString("access"), addresses, obj.getString("name"),obj.optJSONObject("relay")?.let { RelayLink.from(it) })
         }.getOrNull()
     }
 }
@@ -70,16 +75,18 @@ internal class SiftLink(
 internal class Invitation private constructor(val link: SiftLink, val secret: String) {
     companion object {
         fun read(raw: String): Invitation {
-            if (raw.length > 512) throw SyncFailure(SyncIssue.Code)
+            if (raw.length > 768) throw SyncFailure(SyncIssue.Code)
             val parts = raw.trim().split(':')
-            if (parts.size != 6 || parts[0] != "pocket-sift" || parts[1] != "1" ||
+            val internet = parts.size == 9 && parts[1] == "2"
+            if ((!internet && (parts.size != 6 || parts[1] != "1")) || parts[0] != "pocket-sift" ||
                 !TOKEN.matches(parts[2]) || !TOKEN.matches(parts[3])) throw SyncFailure(SyncIssue.Code)
             val port = parts[4].toIntOrNull() ?: throw SyncFailure(SyncIssue.Code)
-            val hosts = parts[5].split(',')
-            if (hosts.size !in 1..5 || hosts.any { !localAddress(it) } || port !in 1024..65535) throw SyncFailure(SyncIssue.Code)
-            val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            val access = Base64.getUrlEncoder().withoutPadding().encodeToString(key)
-            return Invitation(SiftLink(parts[2], access, hosts.distinct().map { SiftAddress(it, port) }), parts[3])
+            val hosts = if (internet && parts[5].isEmpty()) emptyList() else parts[5].split(',')
+            if (hosts.size > 5 || hosts.any { !localAddress(it) } ||
+                (port !in 1024..65535 && !(internet && port == 0))) throw SyncFailure(SyncIssue.Code)
+            val relay = if (internet) try { RelayLink.create(parts) } catch (_: Exception) { throw SyncFailure(SyncIssue.Code) } else null
+            val addresses = if (port == 0) emptyList() else hosts.distinct().map { SiftAddress(it,port) }
+            return Invitation(SiftLink(parts[2],token(),addresses,relay=relay),parts[3])
         }
     }
 }

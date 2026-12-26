@@ -37,11 +37,14 @@ for voice in "$package"/Resources/Voices/*.m4a; do
     mkdir -p "$proposed/Contents/Resources/Voices"
     install -m 644 "$voice" "$proposed/Contents/Resources/Voices/"
 done
+python3 "$package/Packaging/Updates.py" "$package" "$proposed"
 plutil -lint "$proposed/Contents/Info.plist"
 swift "$package/Packaging/Icon.swift" "$stage/PocketBar.iconset"
 iconutil --convert icns --output "$proposed/Contents/Resources/PocketBar.icns" "$stage/PocketBar.iconset"
 codesign --force --sign - --timestamp=none --identifier "$identifier" "$proposed"
-codesign --verify --strict --verbose=2 "$proposed"
+codesign --verify --deep --strict --verbose=2 "$proposed"
+ditto -c -k --norsrc --keepParent "$proposed" "$stage/Pocket-Bar-macOS.zip"
 if [[ -d "$app" ]]; then mv "$app" "$backup"; fi
 mv "$proposed" "$app"
+mv "$stage/Pocket-Bar-macOS.zip" "$out/Pocket-Bar-macOS.zip"
 printf 'Built %s\n' "$app"

@@ -52,11 +52,15 @@ import kotlinx.coroutines.withContext
 
 internal class SyncActions(
     val folder: () -> Unit,
+    val library: () -> Unit,
+    val gallery: () -> Unit,
     val scan: () -> Unit,
     val paste: () -> Unit,
     val image: () -> Unit,
     val sync: () -> Unit,
     val auto: (Boolean) -> Unit,
+    val mobile: (Boolean) -> Unit,
+    val search: () -> Unit,
     val stop: () -> Unit,
     val forget: () -> Unit,
     val retry: (() -> Unit)? = null,
@@ -68,7 +72,7 @@ private class LocalTree : ActivityResultContracts.OpenDocumentTree() {
 }
 
 @Composable
-internal fun SiftScreen(sync: SiftSync, back: () -> Unit, open: (Uri) -> Unit) {
+internal fun SiftScreen(sync: SiftSync, back: () -> Unit, search: () -> Unit, gallery: () -> Unit, open: (Uri) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by sync.state.collectAsStateWithLifecycle()
@@ -103,7 +107,12 @@ internal fun SiftScreen(sync: SiftSync, back: () -> Unit, open: (Uri) -> Unit) {
             }
         }
     }
+    val access = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { sync.selectLibrary() }
     val actions = SyncActions(
+        gallery = gallery, library = {
+            if (PhoneMedia(context).access == MediaAccess.All) sync.selectLibrary()
+            else access.launch(PhoneMedia.permissions)
+        },
         folder = {
             runCatching { picker.launch(ScreenshotFolder.suggested) }
                 .onFailure { sync.problem("Open the Android Files app to enable folder selection.") }
@@ -119,11 +128,12 @@ internal fun SiftScreen(sync: SiftSync, back: () -> Unit, open: (Uri) -> Unit) {
         },
         paste = {
             val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-            val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.take(513)?.toString()
+            val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.take(769)?.toString()
             if (text.isNullOrBlank()) sync.problem("Copy the code from Sift first.") else pair(text)
         },
         image = { runCatching { image.launch(arrayOf("image/*")) }.onFailure { sync.problem("No image picker available.") } },
-        sync = { sync.start() }, auto = sync::automatic, stop = sync::stop, forget = sync::forget,
+        sync = { sync.start() }, auto = sync::automatic, mobile = sync::mobile, stop = sync::stop, forget = sync::forget,
+        search = search,
         retry = if (sync.hasPending()) ({ sync.retryPending() }) else null,
     )
     SiftPage(state,actions,back,open)
@@ -160,24 +170,26 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
     var confirm by remember { mutableStateOf(false) }
     val feedback = LocalHapticFeedback.current
     Column(Modifier.fillMaxSize()) {
-        Header("Screenshot sync",back) {
+        Header("Photo & video sync",back) {
             if (paired || hasFolder) {
                 TextButton({ confirm = true }) { Text(if (paired) "Disconnect" else "Reset",color=c.onSurfaceVariant) }
             }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
             .padding(horizontal=20.dp).padding(bottom=16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(if (paired) 6.dp else 20.dp))
-            SyncArt(state.busy,paired)
-            Spacer(Modifier.height(if (paired) 8.dp else 16.dp))
-            Text(state.mac ?: "Sift on your Mac",style=if (paired) t.headlineMedium else t.headlineLarge,textAlign=TextAlign.Center,
+            Spacer(Modifier.height(if (hasFolder) 4.dp else 20.dp))
+            SyncArt(state.busy,paired,hasFolder)
+            Spacer(Modifier.height(if (hasFolder) 6.dp else 16.dp))
+            Text(state.mac?.takeUnless { it == "Mac" } ?: "Sift on your Mac",style=if (hasFolder) t.headlineMedium else t.headlineLarge,textAlign=TextAlign.Center,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
             Spacer(Modifier.height(8.dp))
             val explanation = when {
                 state.progress != null -> state.progress.label
-                !hasFolder -> "Keep screenshots on both devices over the same Wi-Fi."
+                !hasFolder -> "See both libraries, even on different networks. Save the originals you want."
                 !paired -> "In Sift on your Mac, open Pocket sync and choose Show pairing code."
-                state.last > 0 -> "Last synced " + relativeTime(state.last)
+                state.queued > 0 -> if (state.queued == 1) "1 screenshot waiting for your Mac"
+                    else state.queued.toString() + " screenshots waiting for your Mac"
+                state.last > 0 -> (if (state.viaCloud) "Via internet" else "Nearby") + " · " + relativeTime(state.last)
                 else -> "Ready for your first sync"
             }
             Text(explanation,style=if (paired) t.bodyMedium else t.bodyLarge,color=c.onSurfaceVariant,
@@ -187,50 +199,34 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
             }
             if (paired) {
                 Row(Modifier.fillMaxWidth().padding(top=16.dp,bottom=14.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Counter("From Sift",state.received+(state.progress?.stats?.received ?: 0))
+                    Counter(if (state.mediaLink) "On Mac" else "From Sift",if (state.mediaLink) state.media.mac else state.received+(state.progress?.stats?.received ?: 0))
                     VerticalDivider(Modifier.height(36.dp),color=c.outlineVariant)
-                    Counter("To Sift",state.sent+(state.progress?.stats?.sent ?: 0))
+                    Counter(if (state.allMedia) "On phone" else "To Sift",if (state.allMedia) state.media.local else state.sent+(state.progress?.stats?.sent ?: 0))
                 }
-            } else Spacer(Modifier.height(32.dp))
+            } else Spacer(Modifier.height(if (hasFolder) 18.dp else 32.dp))
             HorizontalDivider(color=c.outlineVariant)
-            if (hasFolder) {
-                Row(Modifier.fillMaxWidth().heightIn(min=76.dp).clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled=!state.busy,role=Role.Button,onClick=action.folder).padding(vertical=10.dp),
-                    verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.FolderOpen,null,Modifier.size(24.dp),tint=c.onSurfaceVariant)
+            if (paired && state.mediaLink || state.allMedia && hasFolder) {
+                Row(Modifier.fillMaxWidth().heightIn(min=70.dp).clickable(role=Role.Button,onClick=action.gallery)
+                    .padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    GalleryFan(state.files)
                     Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
-                        Text("On this phone",style=t.titleSmall)
-                        Text(state.folder.orEmpty(),style=t.bodyMedium,color=c.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Text("Browse library",style=t.titleSmall)
+                        Text(if (state.media.pending>0) state.media.pending.toString() + " originals waiting" else if (state.mediaLink)
+                            "Mac & phone" else "Photos and videos on this phone",style=t.bodySmall,color=c.onSurfaceVariant)
                     }
-                    Icon(Icons.Outlined.ChevronRight,"Change folder",tint=c.outline)
+                    Icon(Icons.Outlined.ChevronRight,null,tint=c.outline)
                 }
-            } else {
-                Guide("01","Choose your Screenshots folder","Look in Pictures or DCIM. Only images in this folder will sync.")
-                Guide("02","Scan the code in Sift","On your Mac, open Pocket sync and choose Show pairing code.")
+                HorizontalDivider(color=c.outlineVariant)
             }
-            if (hasFolder) {
-                Row(Modifier.fillMaxWidth().heightIn(min=76.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Sync,null,Modifier.size(24.dp),tint=c.onSurfaceVariant)
-                    Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
-                        Text("Auto-sync",style=t.titleSmall)
-                        Text("When Pocket opens and periodically on unmetered networks.",style=t.bodySmall,color=c.onSurfaceVariant)
+            if (paired && (state.indexed > 0 || state.files.isNotEmpty())) {
+                Row(Modifier.fillMaxWidth().heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text(if (state.files.isEmpty()) "Phone search" else "From your Mac",style=t.titleLarge,modifier=Modifier.weight(1f))
+                    if (state.indexed > 0) TextButton(action.search) {
+                        Icon(Icons.Outlined.Search,null,Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Search " + state.indexed)
                     }
-                    Switch(state.automatic,{ enabled ->
-                        feedback.performHapticFeedback(if (enabled) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-                        action.auto(enabled)
-                    },modifier=Modifier.semantics { contentDescription = "Auto-sync" })
                 }
-            }
-            HorizontalDivider(color=c.outlineVariant)
-            Text(if (hasFolder && !paired) "Pairing sends the images above to Sift. Mac screenshots go to " + ScreenshotFolder.destination + "."
-                else "Mac screenshots go to " + ScreenshotFolder.destination + ". Deleting a copy won’t delete the original.",
-                Modifier.fillMaxWidth().padding(top=16.dp),style=t.bodySmall,color=c.onSurfaceVariant)
-            if (state.skipped > 0 && !state.busy) {
-                Text("Skipped " + state.skipped + " unavailable, unsupported or oversized files. The limit is 32 MiB per image.",
-                    Modifier.fillMaxWidth().padding(top=12.dp),style=t.bodySmall,color=c.onSurfaceVariant)
-            }
-            if (state.files.isNotEmpty()) {
-                Text("From your Mac",style=t.titleLarge,modifier=Modifier.fillMaxWidth().padding(top=18.dp,bottom=9.dp))
                 LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     items(state.files,key={ it.uri.toString() }) { file ->
                         FilePicture(file,Modifier.width(110.dp).height(75.dp).clip(RoundedCornerShape(12.dp))
@@ -239,6 +235,67 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
                             .semantics { contentDescription = "Open " + file.name })
                     }
                 }
+                HorizontalDivider(Modifier.padding(top=16.dp),color=c.outlineVariant)
+            }
+            if (hasFolder) {
+                Row(Modifier.fillMaxWidth().heightIn(min=66.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled=!state.busy,role=Role.Button,onClick=action.folder).padding(vertical=10.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.FolderOpen,null,Modifier.size(24.dp),tint=c.onSurfaceVariant)
+                    Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+                        Text("Sync from",style=t.titleSmall)
+                        Text(state.folder.orEmpty(),style=t.bodyMedium,color=c.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Outlined.ChevronRight,"Change folder",tint=c.outline)
+                }
+            } else {
+                Guide("01","Choose what to share","Allow your library, pick specific photos and videos, or just sync screenshots.")
+                Guide("02","Scan the code in Sift","On your Mac, open Pocket sync and choose Show pairing code.")
+            }
+            if (hasFolder && (!state.allMedia || state.access != MediaAccess.All)) {
+                TextButton(action.library,enabled=!state.busy) {
+                    Text(if (state.allMedia) "Manage photo access" else "Include photos & videos")
+                }
+            }
+            if (hasFolder) {
+                Row(Modifier.fillMaxWidth().heightIn(min=64.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Sync,null,Modifier.size(24.dp),tint=c.onSurfaceVariant)
+                    Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+                        Text("Auto-sync",style=t.titleSmall)
+                        Text(if (!state.automatic) "Tap Sync now to update both libraries."
+                            else if (state.mobile) "On Wi-Fi and mobile data."
+                            else "On Wi-Fi, including in the background.",style=t.bodySmall,color=c.onSurfaceVariant)
+                    }
+                    Switch(state.automatic,{ enabled ->
+                        feedback.performHapticFeedback(if (enabled) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                        action.auto(enabled)
+                    },modifier=Modifier.semantics { contentDescription = "Auto-sync" })
+                }
+                if (state.automatic && (!paired || state.anywhere)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min=62.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.SignalCellularAlt,null,Modifier.size(24.dp),tint=c.onSurfaceVariant)
+                        Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+                            Text("Use mobile data",style=t.titleSmall)
+                            Text("Full size. Data charges may apply.",style=t.bodySmall,color=c.onSurfaceVariant)
+                        }
+                        Switch(state.mobile,{ enabled ->
+                            feedback.performHapticFeedback(if (enabled) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                            action.mobile(enabled)
+                        },modifier=Modifier.semantics { contentDescription = "Use mobile data" })
+                    }
+                }
+            }
+            HorizontalDivider(color=c.outlineVariant)
+            Text(when {
+                state.allMedia && !paired -> "Screenshots copy automatically. Sift can browse the other previews and request originals when paired."
+                hasFolder && !paired -> "Pairing sends these screenshots to Sift. Sync anywhere queues encrypted copies on Azure for up to 14 days."
+                state.mediaLink -> "Encrypted · Originals go to Pictures/Sift or Movies/Sift."
+                else -> "Mac screenshots go to " + ScreenshotFolder.destination + ". Deleting one copy leaves the other intact."
+            },
+                Modifier.fillMaxWidth().padding(top=if (paired) 10.dp else 16.dp),style=t.bodySmall,color=c.onSurfaceVariant)
+            if (state.skipped > 0 && !state.busy) {
+                Text("Skipped " + state.skipped + " screenshots. Auto-copy supports images up to 32 MiB.",
+                    Modifier.fillMaxWidth().padding(top=12.dp),style=t.bodySmall,color=c.onSurfaceVariant)
             }
         }
         Column(Modifier.padding(horizontal=20.dp).padding(top=6.dp,bottom=14.dp),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -256,15 +313,31 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
                 state.busy -> OutlinedButton(action.stop,Modifier.fillMaxWidth().heightIn(min=52.dp)) { Text("Stop sync") }
                 paired -> ToolButton("Sync now",Icons.Outlined.Sync,action.sync,Modifier.fillMaxWidth())
                 hasFolder -> ToolButton("Scan Sift code",Icons.Outlined.QrCodeScanner,action.scan,Modifier.fillMaxWidth())
-                else -> ToolButton("Choose folder",Icons.Outlined.FolderOpen,action.folder,Modifier.fillMaxWidth())
+                else -> {
+                    ToolButton("Choose photos & videos",Icons.Outlined.PhotoLibrary,action.library,Modifier.fillMaxWidth())
+                    TextButton(action.folder,Modifier.fillMaxWidth()) { Text("Screenshots folder only") }
+                }
             }
         }
     }
     if (confirm) AlertDialog(onDismissRequest={ confirm = false },
         title={ Text(if (paired) "Disconnect from Sift?" else "Forget this folder?") },
-        text={ Text("Pocket will stop syncing and release folder access. Existing screenshots stay on both devices.") },
+        text={ Text("Pocket will stop syncing. Originals you’ve saved stay on both devices.") },
         confirmButton={ TextButton({ confirm=false; action.forget() }) { Text(if (paired) "Disconnect" else "Reset") } },
         dismissButton={ TextButton({ confirm=false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun GalleryFan(files: List<dev.dheeraj.pocket.PocketFile>) {
+    Box(Modifier.size(49.dp,46.dp),contentAlignment=Alignment.Center) {
+        if (files.isEmpty()) Icon(Icons.Outlined.PhotoLibrary,null,Modifier.size(25.dp),tint=MaterialTheme.colorScheme.primary)
+        else for ((i,file) in files.take(3).withIndex()) {
+            FilePicture(file,Modifier.size(33.dp,39.dp).graphicsLayer {
+                rotationZ=if (i==0) -10f else if (i==1) 8f else 2f
+                translationX=(i*5-4).dp.toPx()
+            }.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainer))
+        }
+    }
 }
 
 @Composable
@@ -289,7 +362,7 @@ private fun RowScope.Counter(label: String, value: Int) {
 }
 
 @Composable
-private fun SyncArt(busy: Boolean, paired: Boolean) {
+private fun SyncArt(busy: Boolean, paired: Boolean, compact: Boolean) {
     val resources = LocalContext.current.resources
     val crab by produceState<android.graphics.Bitmap?>(null,resources) {
         value = withContext(Dispatchers.Default) {
@@ -302,7 +375,7 @@ private fun SyncArt(busy: Boolean, paired: Boolean) {
             spring(dampingRatio=.75f,stiffness=150f))
     }
     val ink = MaterialTheme.colorScheme.outline
-    BoxWithConstraints(Modifier.fillMaxWidth().height(if (paired) 112.dp else 146.dp),contentAlignment=Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(if (compact) 100.dp else 146.dp),contentAlignment=Alignment.Center) {
         val size = minOf(maxWidth / 3.2f,maxHeight)
         Row(verticalAlignment=Alignment.CenterVertically) {
             PocketArt("logo",Modifier.size(size*.98f).graphicsLayer { rotationZ = -7f + progress.value * 3 })

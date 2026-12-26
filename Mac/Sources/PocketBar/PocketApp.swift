@@ -46,6 +46,7 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.requestClose = { [weak self] in self?.popover.performClose(nil) }
         model.chooseFolder = { [weak self] in self?.selectDestination() }
         model.queue.didChange = { [weak self] in self?.refreshStatus() }
+        _ = AppUpdates.shared
         installMenus()
         refreshStatus()
         #if DEBUG
@@ -64,9 +65,11 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             ("Enter Link", #selector(enterLink), "l"),
             ("Downloads", #selector(transfers), "d"),
             ("Settings…", #selector(settings), ","),
+            ("Check for Updates…", #selector(checkUpdates), ""),
             ("Close", #selector(closePanel), "w"),
             ("Quit Pocket Bar", #selector(quit), "q")
         ] {
+            if selector == #selector(checkUpdates), !AppUpdates.shared.available { continue }
             let command = app.addItem(withTitle: title, action: selector, keyEquivalent: key)
             command.target = self
         }
@@ -101,11 +104,13 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             for (title, action) in [
                 ("Paste link", #selector(paste)), ("Downloads", #selector(transfers)),
                 ("Open folder", #selector(openFolder)), ("Settings…", #selector(settings)),
-                ("Quit Pocket Bar", #selector(quit))
+                ("Check for Updates…", #selector(checkUpdates)), ("Quit Pocket Bar", #selector(quit))
             ] {
+                if action == #selector(checkUpdates), !AppUpdates.shared.available { continue }
                 if action == #selector(quit) { menu.addItem(.separator()) }
                 let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
                 item.target = self
+                if action == #selector(checkUpdates) { item.toolTip = AppUpdates.shared.history }
             }
             statusItem?.menu = menu
             statusItem?.button?.performClick(nil)
@@ -129,6 +134,10 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func closePanel() { popover.performClose(nil) }
     @objc private func transfers() { model.go(to: .transfers); present() }
     @objc private func settings() { model.go(to: .preferences); present() }
+    @objc private func checkUpdates() {
+        popover.performClose(nil)
+        AppUpdates.shared.check()
+    }
     @objc private func openFolder() { NSWorkspace.shared.open(model.folder) }
     @objc private func quit() { NSApp.terminate(nil) }
 

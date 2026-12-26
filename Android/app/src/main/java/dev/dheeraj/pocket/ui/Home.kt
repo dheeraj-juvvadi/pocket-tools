@@ -96,7 +96,12 @@ fun Home(
                 }
                 HomeButton("Saved files", Icons.Outlined.FolderOpen) { open("library") }
                 HomeButton("Downloads", Icons.Outlined.FileDownload) { open("queue") }
-                HomeButton("Settings", Icons.Outlined.Tune) { open("settings") }
+                Box {
+                    HomeButton("Settings", Icons.Outlined.Tune) { open("settings") }
+                    val update by store.updates.state.collectAsState()
+                    if (update.pending) Box(Modifier.align(Alignment.TopEnd).padding(top=5.dp,end=5.dp)
+                        .size(10.dp).background(c.primary,CircleShape).semantics { contentDescription="Update available" })
+                }
             }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp).padding(bottom = 12.dp)) {

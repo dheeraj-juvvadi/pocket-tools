@@ -7,14 +7,49 @@ import android.net.Uri
 import dev.dheeraj.pocket.PocketFile
 
 /** Receipts, not a filesystem mirror. Removing one copy must not remove or recreate the other. */
-internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 1) {
+internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE stamps(uri TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL, hash TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE receipts(pin TEXT NOT NULL, hash TEXT NOT NULL, direction INTEGER NOT NULL,
             copied INTEGER NOT NULL, uri TEXT, name TEXT, mime TEXT, PRIMARY KEY(pin, hash))""")
         db.execSQL("CREATE INDEX recent ON receipts(pin,direction,copied DESC)")
+        addQueue(db)
+        RecallIndex.create(db)
+        MediaCatalog.create(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+
+    private fun addQueue(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS outbox(pin TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(pin,hash))")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) addQueue(db)
+        if (old < 3) RecallIndex.create(db)
+        if (old < 5) MediaCatalog.create(db)
+    }
+    fun clearIndex(pin: String) {
+        writableDatabase.delete("capture_index","pin=?",arrayOf(pin))
+        writableDatabase.delete("outbox","pin=?",arrayOf(pin))
+    }
+
+    fun pending(pin: String): Set<String> =
+        readableDatabase.rawQuery("SELECT hash FROM outbox WHERE pin=?", arrayOf(pin)).use { result ->
+            buildSet { while (result.moveToNext()) add(result.getString(0)) }
+        }
+
+    fun queue(pin: String, hash: String) {
+        writableDatabase.execSQL("INSERT OR IGNORE INTO outbox(pin,hash) VALUES(?,?)", arrayOf(pin,hash))
+    }
+
+    fun unqueue(pin: String, hash: String) {
+        writableDatabase.execSQL("DELETE FROM outbox WHERE pin=? AND hash=?",arrayOf(pin,hash))
+    }
+
+    fun confirm(pin: String,hash: String) {
+        writableDatabase.execSQL("""INSERT OR IGNORE INTO receipts(pin,hash,direction,copied) VALUES(?,?,-1,?)""",
+            arrayOf<Any>(pin,hash,System.currentTimeMillis()))
+        unqueue(pin,hash)
+    }
 
     fun cachedBatch(files: List<LocalShot>): Map<String,String> {
         if (files.isEmpty()) return emptyMap()
@@ -56,6 +91,7 @@ internal class ShotLedger(context: Context, name: String = "sift-receipts.db") :
         writableDatabase.execSQL("""INSERT OR IGNORE INTO receipts(pin,hash,direction,copied,uri,name,mime)
             VALUES(?,?,?,?,?,?,?)""", arrayOf<Any?>(pin, shot.hash, direction, System.currentTimeMillis(),
             uri?.toString(), if (uri != null) shot.name else null, shot.mime))
+        unqueue(pin,shot.hash)
     }
 
     fun recent(pin: String, limit: Int = 80): List<PocketFile> =

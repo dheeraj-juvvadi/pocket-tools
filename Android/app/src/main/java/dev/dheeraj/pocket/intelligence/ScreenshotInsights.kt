@@ -14,7 +14,7 @@ internal enum class ScreenshotVerb(val label: String) {
     Download("Download media"), Open("Open link"), Link("Copy link"), Read("Read text"),
     Code("Copy code"), Qr("Copy QR text"), Wifi("Copy Wi-Fi password"), Upi("Copy UPI ID"),
     Email("Copy email"), Phone("Copy phone"), Address("Copy address"),
-    Amount("Copy amount"), Date("Copy date")
+    Amount("Copy amount"), Date("Copy date"), Reference("Copy reference")
 }
 
 internal data class ScreenshotSuggestion(val verb: ScreenshotVerb, val value: String = "") {

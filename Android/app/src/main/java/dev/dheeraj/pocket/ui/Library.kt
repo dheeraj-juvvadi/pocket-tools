@@ -97,6 +97,7 @@ fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRe
             onBack: () -> Unit, open: (String, Uri?) -> Unit) {
     var filter by rememberSaveable { mutableStateOf("All") }
     val all = remember(records, store.files, store.siftFiles) { (store.files + store.siftFiles + records.savedFiles()).sortedByDescending { it.created }.distinctBy { it.uri } }
+    val sync by store.sync.state.collectAsState()
     val active = records.filter { it.state.isActive }
     val categories = listOf("All") + listOf("Videos", "Photos", "Documents", "Audio").filter { kind -> all.any { it.type == kind } }
     var selected by remember { mutableStateOf<PocketFile?>(null) }
@@ -105,8 +106,19 @@ fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRe
     val visible = remember(all, current) { if (current == "All") all else all.filter { it.type == current } }
     Column(Modifier.fillMaxSize()) {
         Header("Saved", onBack) {
-            IconButton({ open("sift",null) }) { Icon(Icons.Outlined.Sync, "Screenshot sync") }
+            IconButton({ open("gallery",null) }) { Icon(Icons.Outlined.PhotoLibrary,"Photo library") }
+            IconButton({ open("sift",null) }) { Icon(Icons.Outlined.Sync, "Photo & video sync") }
             IconButton({ open("queue", null) }) { Icon(Icons.Outlined.Downloading, "Downloads") }
+        }
+        if (sync.anywhere || sync.indexed > 0) {
+            Row(Modifier.padding(horizontal=20.dp,vertical=6.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer).clickable { open("recall",null) }
+                .heightIn(min=54.dp).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Search,null,Modifier.size(21.dp))
+                Text("Search inside captures",Modifier.weight(1f).padding(start=12.dp),style=MaterialTheme.typography.bodyLarge)
+                if (sync.indexed > 0) Text(sync.indexed.toString(),style=MaterialTheme.typography.labelMedium,
+                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (categories.size > 2) FilterStrip(categories, current) { filter = it }
         LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 48.dp)) {

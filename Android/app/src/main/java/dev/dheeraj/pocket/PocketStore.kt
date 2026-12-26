@@ -99,6 +99,7 @@ class PocketStore(application: Application) : AndroidViewModel(application) {
 
     internal val art = ToolArt(application.resources)
     internal val sync = SiftSync.get(application)
+    internal val updates = dev.dheeraj.pocket.update.UpdateCenter(application,viewModelScope)
     var siftFiles by mutableStateOf<List<PocketFile>>(emptyList())
         private set
 

@@ -355,6 +355,21 @@ private struct PreferencesPanel: View {
                     .font(.system(size: 12)).foregroundStyle(p.muted).fixedSize(horizontal: false, vertical: true)
             }
             Hairline()
+            if AppUpdates.shared.available {
+                HStack {
+                    Text("v" + AppUpdates.shared.version).foregroundStyle(p.muted).monospacedDigit()
+                        .help(AppUpdates.shared.history)
+                    Spacer()
+                    Toggle("Check daily", isOn: Binding(get:{ AppUpdates.shared.automatic }, set: AppUpdates.shared.setAutomatic))
+                        .toggleStyle(.checkbox)
+                    Button(AppUpdates.shared.ready ? "Check for updates…" : "Checking…") {
+                        model.requestClose?()
+                        AppUpdates.shared.check()
+                    }.buttonStyle(.plain).foregroundStyle(p.active).disabled(!AppUpdates.shared.ready)
+                    .help(AppUpdates.shared.history)
+                }.font(.system(size: 12))
+                Hairline()
+            }
             HStack {
                 Button("Clear history…") { askClear = true }.disabled(model.queue.history.isEmpty)
                 Spacer()

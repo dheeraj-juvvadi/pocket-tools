@@ -1,0 +1,306 @@
+package dev.dheeraj.pocket.sync
+
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Base64
+
+internal data class MediaEntry(
+    val id: String, val name: String, val kind: String, val size: Long, val date: Long,
+    val seq: Long = 0L, val gone: Boolean = false, val image: ByteArray? = null, val words: String? = null,
+    val fingerprint: String? = null,
+) {
+    val extension get() = name.substringAfterLast('.', "").lowercase()
+    fun valid() = key.matches(id) && name.toByteArray().size in 1..768 &&
+        name.none { it.isISOControl() || it == '/' || it == '\\' } &&
+        kindFor(extension) == kind && (size == -1L || size in 1..MAX_SIZE) &&
+        date in 0..32_503_680_000_000L && seq > 0 && (image?.size ?: 0) <= 54_000 && (words?.toByteArray()?.size ?: 0) <= 400 &&
+        (fingerprint == null || fingerprint.length == 44 && runCatching {
+            val bytes = Base64.getDecoder().decode(fingerprint)
+            bytes.size == 32 && Base64.getEncoder().encodeToString(bytes) == fingerprint
+        }.getOrDefault(false))
+
+    fun json() = JSONObject().put("id",id).put("name",name).put("kind",kind).put("size",size)
+        .put("date",date).put("seq",seq).put("gone",gone).put("words",words).put("fingerprint",fingerprint)
+        .also { if (image != null) it.put("image",Base64.getEncoder().encodeToString(image)) }
+
+    companion object {
+        const val MAX_SIZE = 1L shl 42
+        val key = Regex("[A-Za-z0-9_-]{43}")
+        private val photos = ("jpg jpeg jpe jfif heic heif png webp gif avif bmp tif tiff dng " +
+            "arw orf nef nrw cr2 cr3 raf rw2 pef srw raw jxl jp2 psd hif").split(" ").toSet()
+        private val movies = ("mp4 mov m4v mkv webm avi mpg mpeg 3gp 3gpp 3g2 ts mts m2ts " +
+            "mxf wmv flv ogv vob dv mpv m2v").split(" ").toSet()
+        fun kindFor(ext: String): String? = when (ext) {
+            in photos -> "photo"
+            in movies -> "video"
+            else -> null
+        }
+        fun read(raw: JSONObject) = MediaEntry(raw.getString("id"),raw.getString("name"),
+            raw.getString("kind"),raw.getLong("size"),raw.getLong("date"),raw.getLong("seq"),
+            raw.getBoolean("gone"),raw.optString("image").takeIf { it.isNotEmpty() }
+                ?.let { Base64.getDecoder().decode(it) },raw.optString("words").takeIf { it.isNotBlank() },
+                raw.optString("fingerprint").takeIf { it.isNotBlank() }).also { require(it.valid()) }
+    }
+}
+
+internal data class MediaOrigin(val item: MediaEntry, val uri: Uri)
+internal data class MediaDemand(val item: MediaEntry, val offset: Long) {
+    val preview get() = offset == -1L
+}
+internal data class MediaTile(
+    val item: MediaEntry, val local: Uri? = null, val saved: Uri? = null,
+    val wanted: Int = 0, val offset: Long = 0, val preview: Int = 0,
+)
+internal data class MediaShelf(
+    val items: List<MediaTile> = emptyList(), val count: Int = 0, val videos: Int = 0, val bytes: Long = 0,
+    val pending: Int = 0, val saved: Int = 0, val bulk: Boolean = false,
+)
+internal data class MediaCounts(val local: Int=0, val mac: Int=0, val pending: Int=0, val saved: Int=0, val bulk: Boolean=false)
+
+/** Only provider URIs originating on this phone can be served. Incoming names
+ * are display metadata. Remote manifests cannot change the URI of an origin. */
+internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, private val pin: String? = null) {
+    private inline fun transaction(block: () -> Unit) {
+        db.beginTransactionNonExclusive()
+        try { block(); db.setTransactionSuccessful() } finally { db.endTransaction() }
+    }
+
+    private fun count(sql: String, vararg args: String) =
+        db.rawQuery(sql,args).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    private fun Cursor.entry() = MediaEntry(getString(0),getString(1),getString(2),getLong(3),getLong(4),getLong(5),getInt(6)!=0)
+
+    /** A temp table on the transaction's writer connection keeps a full scan
+     * off the Java heap. Keep sequence numbers stable for unchanged captures. */
+    fun reconcile(scan: ((MediaOrigin) -> Unit) -> Unit) {
+        transaction {
+            db.execSQL("CREATE TEMP TABLE IF NOT EXISTS seen_media(id TEXT PRIMARY KEY)")
+            db.execSQL("DELETE FROM seen_media")
+            db.compileStatement("INSERT OR IGNORE INTO seen_media(id) VALUES(?)").use { seen ->
+                db.compileStatement("""INSERT OR REPLACE INTO media_origins(id,uri,name,kind,size,stamp)
+                    SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM media_origins WHERE id=? AND gone=0)""").use { insert ->
+                    scan { origin ->
+                        val file = origin.item
+                        seen.bindString(1,file.id)
+                        seen.execute()
+                        insert.bindString(1,file.id)
+                        insert.bindString(2,origin.uri.toString())
+                        insert.bindString(3,file.name)
+                        insert.bindString(4,file.kind)
+                        insert.bindLong(5,file.size)
+                        insert.bindLong(6,file.date)
+                        insert.bindString(7,file.id)
+                        insert.execute()
+                    }
+                }
+            }
+            db.execSQL("""INSERT OR REPLACE INTO media_origins(id,uri,name,kind,size,stamp,gone)
+                SELECT id,'',name,kind,size,stamp,1 FROM media_origins WHERE gone=0 AND id NOT IN(SELECT id FROM seen_media)""")
+            db.execSQL("DROP TABLE seen_media")
+        }
+    }
+
+    fun origin(id: String): MediaOrigin? = db.rawQuery("""SELECT o.id,o.name,o.kind,o.size,o.stamp,o.seq,o.gone,o.uri
+        FROM media_origins o JOIN media_deliveries d ON d.slot=? AND d.id=o.id AND d.seq=o.seq
+        WHERE o.id=? AND o.gone=0""",arrayOf(slot,id)).use {
+        if (it.moveToFirst()) MediaOrigin(it.entry(),Uri.parse(it.getString(7))) else null
+    }
+
+    fun hasWithdrawals() = count("""SELECT EXISTS(SELECT 1 FROM media_deliveries d
+        JOIN media_origins o ON d.id=o.id WHERE d.slot=? AND d.seq<o.seq AND o.gone=1)""",slot) != 0
+    fun needsCover() = count("SELECT EXISTS(SELECT 1 FROM media_deliveries WHERE slot=?)",slot) == 0
+    fun manifest(nearby: Boolean = false, share: Boolean = true) = db.rawQuery("""SELECT o.id,o.name,o.kind,o.size,o.stamp,o.seq,o.gone,o.uri,
+        (SELECT hash FROM stamps s WHERE s.uri=o.uri AND s.bytes=o.size) FROM media_origins o
+        LEFT JOIN media_deliveries d ON d.slot=? AND o.id=d.id
+        WHERE (o.gone=1 OR CAST(? AS INTEGER)=1)
+        AND ((d.seq IS NULL AND o.gone=0) OR d.seq<o.seq OR (CAST(? AS INTEGER)=1 AND d.page<>''))
+        ORDER BY o.gone DESC,o.stamp DESC,o.id LIMIT 512""",arrayOf(slot,if (share) "1" else "0",if (nearby) "1" else "0")).use {
+        buildList { while (it.moveToNext()) add(MediaOrigin(it.entry().copy(fingerprint=it.getString(8)),Uri.parse(it.getString(7)))) }
+    }
+
+    fun sent(name: String, items: List<MediaEntry>) = transaction {
+        db.compileStatement("INSERT OR REPLACE INTO media_deliveries(slot,id,seq,page) VALUES(?,?,?,?)").use { sql ->
+            sql.bindString(1,slot)
+            sql.bindString(4,name)
+            for (entry in items) {
+                sql.bindString(2,entry.id)
+                sql.bindLong(3,entry.seq)
+                sql.execute()
+            }
+        }
+    }
+    fun confirm(name: String) = db.execSQL("UPDATE media_deliveries SET page='' WHERE slot=? AND page=?",arrayOf(slot,name))
+
+    fun repair(paths: Set<String>) {
+        val lost = db.rawQuery("SELECT DISTINCT page FROM media_deliveries WHERE slot=? AND page<>''",arrayOf(slot)).use {
+            buildList { while (it.moveToNext()) add(it.getString(0)) }
+        }
+        for (name in lost) if (name !in paths && "a" + name !in paths) {
+            db.delete("media_deliveries","slot=? AND page=?",arrayOf(slot,name))
+        }
+    }
+
+    fun ingest(items: List<MediaEntry>) {
+        require(items.size in 1..PAGE_SIZE && items.all { it.valid() } && items.map { it.id }.toSet().size == items.size)
+        val all = bulk()
+        transaction {
+            for (row in items) {
+                val values = arrayOf<Any?>(slot,row.id,row.seq,row.name,row.kind,row.size,row.date,if (row.gone) 1 else 0,
+                    row.image,if (all && !row.gone) 1 else 0)
+                db.execSQL("""INSERT OR IGNORE INTO media_remote(slot,id,seq,name,kind,size,stamp,gone,image,wanted)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",values)
+                db.execSQL("""UPDATE media_remote SET seq=?,gone=?,image=coalesce(?,image),preview=0,
+                    wanted=CASE WHEN ?=1 OR saved IS NOT NULL THEN 0 ELSE max(wanted,?) END
+                    WHERE slot=? AND id=? AND seq<?""",arrayOf(row.seq,values[7],row.image,values[7],values[9],slot,row.id,row.seq))
+                if (pin != null && row.fingerprint != null && !row.gone) {
+                    val existing = db.rawQuery("SELECT uri FROM receipts WHERE pin=? AND hash=? AND direction=1 AND uri IS NOT NULL",
+                        arrayOf(pin,row.fingerprint)).use { if (it.moveToFirst()) it.getString(0) else null }
+                    if (existing != null) finished(row.id,Uri.parse(existing))
+                }
+                if (!row.words.isNullOrBlank()) {
+                    db.execSQL("""INSERT OR REPLACE INTO media_terms(slot,id,words)
+                        SELECT slot,id,? FROM media_remote WHERE slot=? AND id=? AND seq=? AND gone=0""",
+                        arrayOf<Any>(row.words,slot,row.id,row.seq))
+                }
+            }
+        }
+    }
+
+    fun counts(): MediaCounts {
+        val local = count("SELECT count(*) FROM media_origins WHERE gone=0")
+        val bulk = bulk()
+        return db.rawQuery("""SELECT count(*),sum(wanted>0),sum(saved IS NOT NULL) FROM media_remote
+            WHERE slot=? AND (gone=0 OR saved IS NOT NULL)""",arrayOf(slot)).use {
+            if (!it.moveToFirst()) MediaCounts(local=local)
+            else MediaCounts(local,it.getInt(0),it.getInt(1),it.getInt(2),bulk)
+        }
+    }
+
+    fun shelf(mac: Boolean, text: String, video: Boolean?, limit: Int, offset: Int = 0): MediaShelf {
+        var query = if (mac) "media_remote WHERE slot=? AND (gone=0 OR saved IS NOT NULL)" else "media_origins WHERE gone=0"
+        val args = mutableListOf<String>()
+        if (mac) args.add(slot)
+        val filter = RecallQuery(text)
+        if (filter.after > 0 || filter.before < Long.MAX_VALUE) {
+            query += " AND stamp>=? AND stamp<?"
+            args.add(filter.after.toString())
+            args.add(filter.before.toString())
+        }
+        val kind = video?.let { if (it) "video" else "photo" } ?: filter.kind
+        if (kind != null) {
+            if (kind == "screenshot") query += " AND lower(name) LIKE 'screenshot%'"
+            else { query += " AND kind=?"; args.add(kind) }
+        }
+        for (word in filter.words) {
+            query += " AND (instr(lower(name),?)>0"
+            args.add(word)
+            if (mac) {
+                query += " OR id IN (SELECT id FROM media_terms WHERE slot=? AND instr(words,?)>0)"
+                args.add(slot)
+                args.add(word)
+            } else {
+                query += " OR uri IN (SELECT s.uri FROM stamps s JOIN capture_index c ON c.hash=s.hash " +
+                    "JOIN capture_words w ON w.docid=c.id WHERE instr(lower(w.body || ' ' || w.title),?)>0)"
+                args.add(word)
+            }
+            if (word.any(Char::isDigit)) {
+                query += " OR instr(date(stamp/1000,'unixepoch','localtime'),?)>0"
+                args.add(word)
+            }
+            query += ")"
+        }
+        val counts = if (mac) counts() else MediaCounts()
+        val stats = db.rawQuery("SELECT count(*),sum(kind='video'),sum(max(size,0)) FROM " + query,args.toTypedArray()).use {
+            it.moveToFirst()
+            MediaShelf(count=it.getInt(0),videos=it.getInt(1),bytes=it.getLong(2),saved=counts.saved,
+                pending=counts.pending,bulk=counts.bulk)
+        }
+        val fields = if (mac) "NULL,saved,image,wanted,offset,preview" else "uri,NULL,NULL,0,0,0"
+        val rows = db.rawQuery("SELECT id,name,kind,size,stamp,seq,gone," + fields + " FROM " + query +
+            " ORDER BY stamp DESC,id LIMIT ? OFFSET ?",(args + listOf(limit.coerceIn(1,500).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()).use {
+            buildList { while (it.moveToNext()) add(MediaTile(
+                it.entry().copy(image=if (it.isNull(9)) null else it.getBlob(9)),
+                if (it.isNull(7)) null else Uri.parse(it.getString(7)),if (it.isNull(8)) null else Uri.parse(it.getString(8)),
+                it.getInt(10),it.getLong(11),it.getInt(12))) }
+        }
+        return stats.copy(items=rows)
+    }
+
+    private fun bulk() = count("SELECT count(*) FROM media_bulk WHERE slot=?",slot) != 0
+    fun requestAll(enable: Boolean) = transaction {
+        if (enable) {
+            db.execSQL("INSERT OR IGNORE INTO media_bulk VALUES(?)",arrayOf(slot))
+            db.execSQL("UPDATE media_remote SET wanted=1 WHERE slot=? AND gone=0 AND saved IS NULL AND wanted<=0",arrayOf(slot))
+        } else {
+            db.delete("media_bulk","slot=?",arrayOf(slot))
+            db.execSQL("UPDATE media_remote SET wanted=0 WHERE slot=? AND wanted=1",arrayOf(slot))
+        }
+    }
+    fun request(id: String, preview: Boolean = false, cancel: Boolean = false) {
+        val what = if (preview) "preview=1" else if (cancel) "wanted=0" else "wanted=2"
+        val test = if (preview) " AND image IS NULL AND preview=0" else ""
+        db.execSQL("UPDATE media_remote SET " + what + " WHERE slot=? AND id=? AND gone=0 AND saved IS NULL" + test,arrayOf(slot,id))
+    }
+    fun requests(): List<MediaDemand> = buildList {
+        val base = "SELECT id,name,kind,size,stamp,seq,gone,offset FROM media_remote WHERE slot=? AND gone=0 AND saved IS NULL AND "
+        db.rawQuery(base + "wanted>0 ORDER BY wanted DESC,offset DESC,stamp DESC,id LIMIT 4",arrayOf(slot)).use {
+            while (it.moveToNext()) add(MediaDemand(it.entry(),it.getLong(7)))
+        }
+        db.rawQuery(base + "preview=1 ORDER BY stamp DESC LIMIT 16",arrayOf(slot)).use {
+            while (it.moveToNext()) add(MediaDemand(it.entry(),-1))
+        }
+    }
+    fun progress(id: String, offset: Long, size: Long) =
+        db.execSQL("UPDATE media_remote SET offset=?,size=? WHERE slot=? AND id=?",arrayOf<Any>(offset,size,slot,id))
+    fun finished(id: String, uri: Uri) =
+        db.execSQL("UPDATE media_remote SET wanted=0,saved=?,offset=size,preview=0 WHERE slot=? AND id=?",arrayOf(uri.toString(),slot,id))
+    fun preview(id: String, image: ByteArray?) =
+        db.execSQL("UPDATE media_remote SET preview=-1,image=? WHERE slot=? AND id=?",arrayOf(image,slot,id))
+    fun unavailable(id: String) = db.execSQL("UPDATE media_remote SET wanted=-1 WHERE slot=? AND id=?",arrayOf(slot,id))
+
+    fun clear() = transaction {
+        for (table in listOf("media_deliveries","media_remote","media_bulk","media_terms")) db.delete(table,"slot=?",arrayOf(slot))
+        db.delete("media_origins",null,null)
+    }
+
+    companion object {
+        const val PAGE_SIZE = 512
+        const val PAGE_LIMIT = 1_048_576
+        fun encode(rows: List<MediaEntry>): ByteArray {
+            val items = JSONArray()
+            rows.forEach { require(it.valid()); items.put(it.json()) }
+            return JSONObject().put("version",1).put("items",items).toString().toByteArray()
+        }
+        fun decode(raw: ByteArray): List<MediaEntry> {
+            require(raw.size <= PAGE_LIMIT)
+            val page = JSONObject(String(raw,Charsets.UTF_8))
+            require(page.getInt("version") == 1)
+            val items = page.getJSONArray("items")
+            require(items.length() in 1..PAGE_SIZE)
+            return List(items.length()) { MediaEntry.read(items.getJSONObject(it)) }
+                .also { entries -> require(entries.map { it.id }.toSet().size == entries.size) }
+        }
+        fun create(db: SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE IF NOT EXISTS media_origins(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,uri TEXT NOT NULL,
+                name TEXT NOT NULL,kind TEXT NOT NULL,size INTEGER NOT NULL,stamp INTEGER NOT NULL,
+                gone INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS media_recent ON media_origins(gone DESC,stamp DESC,id)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS media_deliveries(slot TEXT NOT NULL,id TEXT NOT NULL,
+                seq INTEGER NOT NULL,page TEXT NOT NULL,PRIMARY KEY(slot,id))""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS media_pages ON media_deliveries(slot,page)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS media_remote(slot TEXT NOT NULL,id TEXT NOT NULL,seq INTEGER NOT NULL,
+                name TEXT NOT NULL,kind TEXT NOT NULL,size INTEGER NOT NULL,stamp INTEGER NOT NULL,gone INTEGER NOT NULL,
+                image BLOB,preview INTEGER NOT NULL DEFAULT 0,wanted INTEGER NOT NULL DEFAULT 0,offset INTEGER NOT NULL DEFAULT 0,
+                saved TEXT,PRIMARY KEY(slot,id))""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS media_albums ON media_remote(slot,gone,stamp DESC,id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS media_demand ON media_remote(slot,wanted,stamp DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS media_previews ON media_remote(slot,preview)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS media_bulk(slot TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS media_terms(slot TEXT NOT NULL,id TEXT NOT NULL,words TEXT NOT NULL,PRIMARY KEY(slot,id))")
+        }
+    }
+}

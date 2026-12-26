@@ -39,6 +39,9 @@ jobs:
             ~/.gradle/caches/modules-2
           cache-read-only: ${{ github.ref != 'refs/heads/main' || github.job != 'android' }}
 
+      - name: Verify offline relay, sorting, recovery and model budgets
+        run: python3 -B -m unittest discover -v -s Relay -p 'test_*.py'
+
       - &android-sdk
         name: Prepare SDK 37.0, build tools 36.0.0 and pinned yt-dlp
         run: |
@@ -104,7 +107,8 @@ jobs:
         run: |
           python3 scripts/ci/check-tests.py Android/app/build/outputs/androidTest-results/connected \
             ScannerRoundTripTest PhotoFilesAndroidTest PhotoRestoreTest FitScreenAndroidTest FitRestoreTest ToolSearchAndroidTest \
-            VideoRoundTripTest VideoRestoreTest ExtraFilesAndroidTest ScreenshotSyncAndroidTest
+            VideoRoundTripTest VideoRestoreTest ExtraFilesAndroidTest ScreenshotSyncAndroidTest \
+            RecallIndexAndroidTest MediaCatalogAndroidTest
 
       - name: Upload device test reports
         if: ${{ !cancelled() }}
@@ -114,3 +118,35 @@ jobs:
           path: Android/app/build/reports/androidTests/connected/
           retention-days: 3
           if-no-files-found: warn
+
+  android9:
+    name: Android 9 media and search
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *java
+      - *android-sdk
+      - name: Allow the runner group to access KVM
+        run: |
+          sudo chgrp "$(id -g)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Exercise pre-scoped-storage originals and offline search
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 28
+          arch: x86_64
+          target: google_apis
+          disable-linux-hw-accel: false
+          disable-animations: true
+          emulator-options: >-
+            -accel on -no-window -gpu swiftshader -no-snapshot -no-audio
+            -no-boot-anim -camera-back none -no-metrics
+          working-directory: Android
+          script: ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.dheeraj.pocket.sync.MediaCatalogAndroidTest,dev.dheeraj.pocket.sync.RecallIndexAndroidTest
+      - name: Check both test classes ran
+        run: |
+          python3 scripts/ci/check-tests.py Android/app/build/outputs/androidTest-results/connected \
+            legacyGalleryPublishesOnlyCompletedMedia RecallIndexAndroidTest

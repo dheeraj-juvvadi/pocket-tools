@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                     TouchFeedback(store.haptics) {
                         LifecycleResumeEffect(store) {
                             store.sound.active = true
+                            store.sync.permissionsChanged()
                             val visible = store.sync.visible()
                             onPauseOrDispose { visible.cancel(); store.sound.active = false }
                         }
@@ -230,7 +231,11 @@ private fun PocketContent(store: PocketStore, incoming: Destination?, consumed: 
                                 push(Destination("download", link))
                             }, choose = pick, onFile = { go("desk", it.uri) })
                             "voices" -> Voices(store.sound, returnToPrevious)
-                            "sift" -> dev.dheeraj.pocket.sync.SiftScreen(store.sync, returnToPrevious) { go("desk",it) }
+                            "sift" -> dev.dheeraj.pocket.sync.SiftScreen(store.sync,returnToPrevious,{ go("recall") },{ go("gallery") }) { go("desk",it) }
+                            "gallery" -> dev.dheeraj.pocket.sync.MediaGallery(store.sync,returnToPrevious,
+                                { if (stack.getOrNull(stack.lastIndex-1)?.tool == "sift") back() else go("sift") }) { go("desk",it) }
+                            "recall" -> dev.dheeraj.pocket.sync.RecallScreen(store.sync,returnToPrevious,
+                                { go("desk",it) },{ push(Destination("download",it)) },{ go("sift") })
                             "welcome" -> Welcome(store, returnToPrevious)
                             "desk" -> FileDesk(uris, returnToPrevious, pick, { operation, files ->
                                 push(Destination(operation, sources = files.map(Uri::toString)))

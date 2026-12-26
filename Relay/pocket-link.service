@@ -1,0 +1,39 @@
+[Unit]
+Description=Pocket and Sift private link broker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pocket-link
+Group=pocket-link
+EnvironmentFile=/etc/pocket-link.env
+StateDirectory=pocket-link
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/pocket-link
+ExecStart=/opt/pocket-link/venv/bin/python -I -B /opt/pocket-link/agent.py
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+MemoryMax=115M
+TasksMax=12
+CPUQuota=25%
+Restart=on-failure
+RestartSec=25s
+
+[Install]
+WantedBy=multi-user.target

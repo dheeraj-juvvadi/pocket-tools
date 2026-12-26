@@ -31,7 +31,8 @@ class ScreenshotSyncJob : JobService() {
                         val prefs = getSharedPreferences("sift-sync",MODE_PRIVATE)
                         if (prefs.contains("mac") && prefs.getBoolean("auto",true)) {
                             val source = prefs.getString("tree",null)?.let { ScreenshotFolder(applicationContext, Uri.parse(it)) }
-                            schedule(applicationContext,true,source?.children,refreshTrigger=true)
+                            schedule(applicationContext,true,source?.children,refreshTrigger=true,
+                                mobile=prefs.getBoolean("mobile",false))
                         }
                     }
                 }
@@ -52,7 +53,8 @@ class ScreenshotSyncJob : JobService() {
         internal const val PERIODIC = 31531
         internal const val CHANGED = 31532
 
-        internal fun schedule(context: Context, active: Boolean, children: Uri?, refreshTrigger: Boolean = false): Boolean {
+        internal fun schedule(context: Context, active: Boolean, children: Uri?, refreshTrigger: Boolean = false,
+                              mobile: Boolean = false): Boolean {
             val jobs = context.getSystemService(JobScheduler::class.java) ?: return false
             if (!active) {
                 jobs.cancel(PERIODIC)
@@ -60,20 +62,24 @@ class ScreenshotSyncJob : JobService() {
                 return true
             }
             val component = ComponentName(context,ScreenshotSyncJob::class.java)
+            val network = if (mobile) JobInfo.NETWORK_TYPE_ANY else JobInfo.NETWORK_TYPE_UNMETERED
+            @Suppress("DEPRECATION")
+            fun matches(id: Int) = jobs.getPendingJob(id)?.networkType == network
             fun job(id: Int) = JobInfo.Builder(id,component)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                .setRequiredNetworkType(network)
                 .setRequiresStorageNotLow(true)
             val ok = runCatching {
-                jobs.getPendingJob(PERIODIC) != null || jobs.schedule(job(PERIODIC)
+                matches(PERIODIC) || jobs.schedule(job(PERIODIC)
                     .setPersisted(true).setPeriodic(TimeUnit.MINUTES.toMillis(15)).build()) == JobScheduler.RESULT_SUCCESS
             }.getOrDefault(false)
             // Some document providers don't publish change events. The periodic pass remains active.
             runCatching {
-                if (refreshTrigger || jobs.getPendingJob(CHANGED) == null) {
+                if (refreshTrigger || !matches(CHANGED)) {
                     val watch = job(CHANGED).setTriggerContentUpdateDelay(3000).setTriggerContentMaxDelay(30_000)
                     val flag = JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS
                     if (children != null) watch.addTriggerContentUri(JobInfo.TriggerContentUri(children,flag))
                     watch.addTriggerContentUri(JobInfo.TriggerContentUri(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,flag))
+                    watch.addTriggerContentUri(JobInfo.TriggerContentUri(PhoneMedia.movies,flag))
                     jobs.schedule(watch.build())
                 }
             }

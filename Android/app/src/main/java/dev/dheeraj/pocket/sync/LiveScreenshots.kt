@@ -12,7 +12,7 @@ import kotlinx.coroutines.channels.Channel
 internal class LiveScreenshots(private val context: Context, private val folder: ScreenshotFolder) {
     suspend fun listen(
         link: () -> SiftLink?, unmetered: () -> Boolean, busy: () -> Boolean,
-        version: () -> String?, refresh: suspend () -> Unit,
+        version: () -> String?, refresh: suspend () -> Unit, pending: () -> Boolean = { false },
     ) = coroutineScope {
         val changes = Channel<Unit>(Channel.CONFLATED)
         val observer = object : ContentObserver(null) {
@@ -21,15 +21,47 @@ internal class LiveScreenshots(private val context: Context, private val folder:
         val resolver = context.contentResolver
         runCatching { resolver.registerContentObserver(folder.children, true, observer) }
         runCatching { resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer) }
+        if (folder.allMedia) runCatching { resolver.registerContentObserver(PhoneMedia.movies,true,observer) }
+        val gallery = launch {
+            // Direct screenshot watches can sleep for 45 s. Keep checking for
+            // encrypted library pages while that separate connection is idle.
+            while (isActive) {
+                delay(if (pending()) 2500L else 14_000L)
+                val linkNow = link() ?: break
+                val relay = linkNow.relay
+                if (relay == null) {
+                    if (pending() && !busy() && unmetered()) changes.trySend(Unit)
+                    continue
+                }
+                if (busy() || !unmetered() || (version() == null && !pending())) continue
+                try {
+                    if (pending() || AzureMailbox(relay) { ensureActive() }.open().list().keys.any(MediaFlow::incoming))
+                        changes.trySend(Unit)
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { delay(15_000L) }
+            }
+        }
         val watching = launch {
             var retry = 2000L
+            var lastDiscovery = System.currentTimeMillis()
             while (isActive) {
                 val mac = link() ?: break
                 if (!unmetered()) { delay(12_000); continue }
                 if (busy()) { delay(700); continue }
                 val last = version()
                 try {
-                    if (last == null) {
+                    if (mac.relay != null && (last == null || mac.addresses.isEmpty())) {
+                        delay(12_000)
+                        if (unmetered() && !busy()) {
+                            val queue = AzureMailbox(mac.relay) { ensureActive() }.open().list()
+                            // An idle foreground check is just a mailbox listing. Occasionally try
+                            // to switch back to direct Wi-Fi after a network change.
+                            val discover = mac.addresses.isNotEmpty() && System.currentTimeMillis() - lastDiscovery > 90_000
+                            if (discover) lastDiscovery = System.currentTimeMillis()
+                            if (discover || queue.keys.any(MediaFlow::incoming))
+                                changes.trySend(Unit)
+                        }
+                    } else if (last == null) {
                         // Incomplete batches are retried by the next normal job, never in a tight loop.
                         delay(45_000)
                         changes.trySend(Unit)
@@ -40,7 +72,8 @@ internal class LiveScreenshots(private val context: Context, private val folder:
                     retry = 2000L
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) {
-                    delay(retry)
+                    delay(if (mac.relay != null) 12_000L else retry)
+                    if (mac.relay != null) changes.trySend(Unit)
                     retry = minOf(120_000L, retry * 3)
                     // A regular transfer can rediscover the pinned host after a network change.
                     if (retry >= 54_000L) changes.trySend(Unit)
@@ -58,6 +91,7 @@ internal class LiveScreenshots(private val context: Context, private val folder:
             }
         } finally {
             watching.cancel()
+            gallery.cancel()
             changes.close()
             runCatching { resolver.unregisterContentObserver(observer) }
         }

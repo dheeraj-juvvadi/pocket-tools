@@ -1,0 +1,39 @@
+[Unit]
+Description=Pocket personal search classifier
+After=network-online.target pocket-link.service
+Wants=network-online.target
+
+[Service]
+User=pocket-sort
+Group=pocket-sort
+EnvironmentFile=/etc/pocket-link.env
+Environment=HOME=/var/lib/pocket-sort
+StateDirectory=pocket-sort
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/pocket-sort
+ExecStart=/opt/pocket-link/venv/bin/python -I -B /opt/pocket-link/sorter.py
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryHigh=385M
+MemoryMax=520M
+CPUQuota=65%
+TasksMax=48
+Nice=10
+Restart=on-failure
+RestartSec=35s
+
+[Install]
+WantedBy=multi-user.target
