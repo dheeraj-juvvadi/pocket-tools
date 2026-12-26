@@ -37,6 +37,20 @@ Share a link or files with Pocket, or open a file from the home screen. Tap a re
 
 If Android restarts Pocket while a save picker is open, Photo, Fit to size and the file tools can recover prepared copies from private cache. Photo also keeps the edit history and export settings. If Android clears the cached copy too, reopen the original and export again. Video editing restores the source and trim points, so keep the source available until the save finishes.
 
+### Screenshot sync with Sift
+
+Pocket 1.1 and Pocket Lite 1.1 connect to Sift 1.2 on a Mac. Sift is a separate application. Pocket Bar is optional.
+
+1. On the Mac, open **Sift → Pocket sync**. Choose **Add folder** if Sift does not yet watch the folder where the Mac saves screenshots. This picker watches screenshots directly in that folder. Click **Show pairing code**.
+2. In Pocket, open **All tools → Screenshot sync** and choose the phone's Screenshots folder, typically under Pictures or DCIM. Check the folder and image count. Pairing copies existing screenshots as well as future ones.
+3. Scan the QR with **Scan Sift code**. If the camera scanner is unavailable, select a saved QR image or paste the code from Sift. Keep the code private. It works once and expires after five minutes.
+
+On Android 10 and later, new copies appear in Pictures/Sift, in Saved and on the sync screen. Android 8 and 9 write back to the chosen folder. The Mac stores incoming files in Pictures/Pocket Screenshots and indexes their contents. Deleting one copy leaves the other alone. JPEG, PNG, WebP and supported HEIC screenshots up to 32 MiB each are copied without recompression. In a mixed folder, Pocket filters by screenshot names. In a Screenshots album it includes the images directly inside. Neither path includes subfolders.
+
+Keep Sift running on the same Wi-Fi or a reachable private IPv4 network. An active private VPN address can be included when pairing. Android verifies the certificate from the code before sending files over TLS. Bonjour can rediscover a paired Mac after its address changes on the LAN. There is no cloud copy or relay. Devices must be able to reach each other, and guest Wi-Fi can block that. Allow local network access on macOS if prompted.
+
+With **Auto-sync** enabled, Pocket watches for changes in the foreground on unmetered networks. Android schedules background checks and may delay them. **Sync now** also works manually. To stop transferring, use **Disconnect**. When offline, disconnect on the Mac too. A new phone or a switch between Lite and Full requires a fresh pairing.
+
 ### Build and test
 
 Use JDK 17 with Android SDK platform 37.0 and build tools 36.0.0. Set the Android SDK path in the environment or in the untracked local properties file.
@@ -62,6 +76,6 @@ GitHub Actions uses standard public runners. The Android jobs test both editions
 
 ### Third-party components
 
-The application uses AndroidX, Kotlin, ZXing, Google Play services and ML Kit. The Inter and Newsreader font licences are in the Android assets. Pocket's optional short voices and effects were generated with OpenAI Sound.
+The application uses AndroidX, Kotlin, ZXing, Google Play services, Google Code Scanner and ML Kit. The Inter and Newsreader font licences are in the Android assets. Pocket's optional short voices and effects were generated with OpenAI Sound.
 
 The Full edition depends on [youtubedl-android](https://github.com/JunkFood02/youtubedl-android) 0.18.1, which declares GPL-3.0 in its Maven metadata. The build fetches the [yt-dlp Unix zipapp](https://github.com/yt-dlp/yt-dlp#licensing) and verifies its checksum. It is excluded from source control. Review the licences and corresponding source obligations of all bundled components before redistributing binaries. Pocket Bar uses separately installed executables.

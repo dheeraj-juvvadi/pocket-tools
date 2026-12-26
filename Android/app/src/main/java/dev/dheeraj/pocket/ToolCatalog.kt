@@ -33,6 +33,7 @@ object ToolCatalog {
             PocketTool("fit", "Fit to size", "Fit one or more photos under a file limit", Icons.Outlined.AspectRatio, "Photos", "form reduce compress kb mb 50 100 200 jpeg dimensions batch group together total"),
             PocketTool("photo", "Edit a photo", "Adjust light, colour and framing", Icons.Outlined.Tune, "Photos", "editor filter crop rotate exposure grade contrast lightroom"),
             PocketTool("text", "Copy text", "Read printed text from an image", Icons.Outlined.TextFields, "Documents", "photo ocr scan words extract"),
+            PocketTool("sift", "Screenshot sync", "Copy screenshots between Pocket and Sift on Mac", Icons.Outlined.Sync, "Photos", "pair phone android macbook sync wifi transfer screenshot send receive share computer"),
             PocketTool("palette", "Pick colours", "Sample a photo and copy hex codes", Icons.Outlined.Colorize, "Photos", "color sampler eyedropper rgb palette")
         )
         core + ExtraTools.all.map {

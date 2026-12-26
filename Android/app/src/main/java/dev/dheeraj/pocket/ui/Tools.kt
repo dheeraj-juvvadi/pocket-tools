@@ -203,6 +203,16 @@ fun SettingsScreen(store: PocketStore, engine: DownloadEngine, back: () -> Unit,
             }
             ActionLine("Replay opening", Icons.Outlined.Replay) { open("welcome") }
         }
+        Label("Devices")
+        Row(Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .clickable { open("sift") }.heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) {
+            PocketArt("sift", Modifier.size(45.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
+                Text("Screenshot sync", style = MaterialTheme.typography.titleSmall)
+                Text("Sift on Mac", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+            }
+            Icon(Icons.Outlined.ChevronRight, null, tint = c.outline)
+        }
         Label("Preferred video quality")
         FilterStrip(qualities.map { it.second }, qualities.firstOrNull { it.first == store.preferredHeight }?.second ?: "Best") { label ->
             store.setResolution(qualities.first { it.second == label }.first)

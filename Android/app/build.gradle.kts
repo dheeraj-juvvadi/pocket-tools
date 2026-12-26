@@ -11,8 +11,8 @@ android {
         applicationId = "dev.dheeraj.pocket"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     flavorDimensions += "edition"
@@ -73,6 +73,7 @@ dependencies {
     "liteImplementation"("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
     "fullImplementation"("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     "fullImplementation"("io.github.junkfood02.youtubedl-android:library:0.18.1")
     "fullImplementation"("com.google.mlkit:genai-prompt:1.0.0")

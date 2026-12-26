@@ -85,7 +85,8 @@ class MainActivity : ComponentActivity() {
                     TouchFeedback(store.haptics) {
                         LifecycleResumeEffect(store) {
                             store.sound.active = true
-                            onPauseOrDispose { store.sound.active = false }
+                            val visible = store.sync.visible()
+                            onPauseOrDispose { visible.cancel(); store.sound.active = false }
                         }
                         if (incoming != null && !store.welcomed) LaunchedEffect(incoming) { store.finishWelcome() }
                         Crossfade(store.welcomed, animationSpec = tween(190, easing = QuickOut), label = "Open Pocket") { entered ->
@@ -229,6 +230,7 @@ private fun PocketContent(store: PocketStore, incoming: Destination?, consumed: 
                                 push(Destination("download", link))
                             }, choose = pick, onFile = { go("desk", it.uri) })
                             "voices" -> Voices(store.sound, returnToPrevious)
+                            "sift" -> dev.dheeraj.pocket.sync.SiftScreen(store.sync, returnToPrevious) { go("desk",it) }
                             "welcome" -> Welcome(store, returnToPrevious)
                             "desk" -> FileDesk(uris, returnToPrevious, pick, { operation, files ->
                                 push(Destination(operation, sources = files.map(Uri::toString)))

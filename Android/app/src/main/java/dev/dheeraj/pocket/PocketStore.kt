@@ -16,6 +16,9 @@ import dev.dheeraj.pocket.download.engine.DownloadState
 import dev.dheeraj.pocket.ui.ToolArt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import dev.dheeraj.pocket.sync.SiftSync
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -95,6 +98,15 @@ class PocketStore(application: Application) : AndroidViewModel(application) {
         private set
 
     internal val art = ToolArt(application.resources)
+    internal val sync = SiftSync.get(application)
+    var siftFiles by mutableStateOf<List<PocketFile>>(emptyList())
+        private set
+
+    init {
+        viewModelScope.launch {
+            sync.state.map { it.files }.distinctUntilChanged().collect { siftFiles = it }
+        }
+    }
 
     fun setTheme(value: Look) {
         look = value
@@ -126,11 +138,13 @@ class PocketStore(application: Application) : AndroidViewModel(application) {
     }
 
     fun forget(uri: Uri) {
+        if (siftFiles.any { it.uri == uri }) sync.removeHistory(uri)
         files = files.filterNot { it.uri == uri }
         writeIndex()
     }
 
     fun clearHistory() {
+        if (siftFiles.isNotEmpty()) sync.removeHistory(null)
         files = emptyList()
         writeIndex()
     }

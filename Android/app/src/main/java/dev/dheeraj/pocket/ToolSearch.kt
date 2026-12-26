@@ -70,6 +70,7 @@ internal object ToolSearch {
         fun has(vararg values: String) = values.any { it in bag }
         val photo = terms.indexOfFirst { it in setOf("photo","jpg","png","webp","heic") }
         val pdf = terms.indexOf("pdf")
+        if (has("sift", "sync", "mac", "macbook") || has("pair", "transfer") && has("phone", "screenshot", "computer")) return "sift"
         if (has("qr","barcode")) return when {
             has("scan","read","decode","screenshot","open") -> ExtraTools.QR_READ
             has("create","link","wifi","upi") -> ExtraTools.QR_CREATE

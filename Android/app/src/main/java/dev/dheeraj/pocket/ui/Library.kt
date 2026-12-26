@@ -40,6 +40,15 @@ internal val thumbnailCache = object : LruCache<String, Bitmap>(2 * 1024 * 1024)
 }
 
 @Composable
+internal fun relativeTime(time: Long): String {
+    val now by produceState(System.currentTimeMillis(),time) {
+        while (true) { kotlinx.coroutines.delay(30_000); value = System.currentTimeMillis() }
+    }
+    return if (now - time < DateUtils.MINUTE_IN_MILLIS) "just now"
+        else DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
+}
+
+@Composable
 internal fun FileRow(file: PocketFile, onOpen: () -> Unit, onMenu: (() -> Unit)? = null) {
     val c = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -70,8 +79,7 @@ internal fun FileRow(file: PocketFile, onOpen: () -> Unit, onMenu: (() -> Unit)?
         Column(Modifier.padding(horizontal = 13.dp).weight(1f)) {
             Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(3.dp))
-            val date = remember(file.created) { DateUtils.getRelativeTimeSpanString(file.created,
-                System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString() }
+            val date = relativeTime(file.created)
             Text(file.name.substringAfterLast('.', file.type).uppercase().take(8) + "  ·  " + date,
                 color = c.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
         }
@@ -88,7 +96,7 @@ internal fun FileRow(file: PocketFile, onOpen: () -> Unit, onMenu: (() -> Unit)?
 fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRecord>,
             onBack: () -> Unit, open: (String, Uri?) -> Unit) {
     var filter by rememberSaveable { mutableStateOf("All") }
-    val all = remember(records, store.files) { (store.files + records.savedFiles()).sortedByDescending { it.created }.distinctBy { it.uri } }
+    val all = remember(records, store.files, store.siftFiles) { (store.files + store.siftFiles + records.savedFiles()).sortedByDescending { it.created }.distinctBy { it.uri } }
     val active = records.filter { it.state.isActive }
     val categories = listOf("All") + listOf("Videos", "Photos", "Documents", "Audio").filter { kind -> all.any { it.type == kind } }
     var selected by remember { mutableStateOf<PocketFile?>(null) }
@@ -97,6 +105,7 @@ fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRe
     val visible = remember(all, current) { if (current == "All") all else all.filter { it.type == current } }
     Column(Modifier.fillMaxSize()) {
         Header("Saved", onBack) {
+            IconButton({ open("sift",null) }) { Icon(Icons.Outlined.Sync, "Screenshot sync") }
             IconButton({ open("queue", null) }) { Icon(Icons.Outlined.Downloading, "Downloads") }
         }
         if (categories.size > 2) FilterStrip(categories, current) { filter = it }

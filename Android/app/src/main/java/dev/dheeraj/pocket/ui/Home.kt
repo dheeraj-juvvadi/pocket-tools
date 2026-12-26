@@ -26,6 +26,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal val PocketTool.art: String get() = when (id) {
+    "sift" -> "sift"
     "scan" -> "scan"
     "photo" -> "photo"
     "photo-compress" -> "photosize"
@@ -68,7 +69,7 @@ fun Home(
     paste: () -> Unit, choose: () -> Unit, onFile: (PocketFile) -> Unit
 ) {
     val active = records.firstOrNull { it.state == DownloadState.RUNNING } ?: records.firstOrNull { it.state.isActive }
-    val recent = remember(records, store.files) { (store.files + records.savedFiles()).sortedByDescending { it.created }.distinctBy { it.uri }.take(3) }
+    val recent = remember(records, store.files, store.siftFiles) { (store.files + store.siftFiles + records.savedFiles()).sortedByDescending { it.created }.distinctBy { it.uri }.take(3) }
     val quick = remember(store.pinned) {
         (store.pinned + listOf("download", "scan", "photo", "fit")).distinct().mapNotNull(ToolCatalog::find).take(4)
     }

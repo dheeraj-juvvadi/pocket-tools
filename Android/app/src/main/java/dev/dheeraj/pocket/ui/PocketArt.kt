@@ -33,6 +33,7 @@ fun PocketArt(name: String, modifier: Modifier = Modifier) {
 }
 
 private fun artResource(name: String) = when (name) {
+    "sift" -> R.drawable.toy_sift
     "blade" -> R.drawable.toy_blade
     "waveform" -> R.drawable.toy_waveform
     "still" -> R.drawable.toy_still
