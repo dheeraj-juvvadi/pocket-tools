@@ -34,7 +34,7 @@ internal class ImportedFile(val file: File, val name: String) {
     val size: Long = file.length()
 }
 
-internal class OutputFile(val file: File, val name: String, val mime: String, val detail: String = "", val page: Int = 0) {
+internal class OutputFile(val file: File, val name: String, val mime: String, val detail: String = "", val page: Int = 0, val exactSize: Boolean = false) {
     val size: Long = file.length()
 }
 
@@ -79,8 +79,10 @@ internal class Ticker(private val scope: CoroutineScope, private val session: Ex
     }
 }
 
-private class Workspace(app: Application) {
-    private val id = UUID.randomUUID().toString()
+private class Workspace(app: Application, val id: String = UUID.randomUUID().toString()) {
+    init { require(UUID.fromString(id).toString() == id) }
+    val receipt = File(app.cacheDir, "extras/pending/$id")
+    var inPicker = false
     val input = File(app.cacheDir, "extras/in/$id")
     val output = File(ExtraShareProvider.outputRoot(app), id)
     var shared = false
@@ -88,7 +90,10 @@ private class Workspace(app: Application) {
     /** Shared files stay until the daily sweep, because the other app may still be reading them. */
     fun clear() {
         input.deleteRecursively()
-        if (!shared) output.deleteRecursively()
+        if (!inPicker) {
+            receipt.delete()
+            if (!shared) output.deleteRecursively()
+        }
     }
 }
 
@@ -292,6 +297,67 @@ internal class ExtraSession(app: Application) : AndroidViewModel(app) {
 
     // Output
 
+    /** Record metadata on the IO dispatcher. The result files already exist in this workspace. */
+    suspend fun preparePicker(): String? {
+        val current = work as? Work.Finished ?: return null
+        val active = workspace
+        if (active.inPicker) return null
+        problem = null
+        try {
+            withContext(Dispatchers.IO) {
+                OutputReceipt.write(active.receipt, active.output, current.output, active.shared)
+            }
+        } catch (stopped: CancellationException) {
+            throw stopped
+        } catch (failure: Exception) {
+            if (work === current) problem = explain(failure)
+            return null
+        }
+        if (work !== current || active !== workspace) return null
+        active.inPicker = true
+        return active.id
+    }
+
+    /** Prevent automatic reimport before Android delivers a result to a recreated activity. */
+    fun expectPicker(id: String) {
+        if (workspace.id != id) inputHandled = true
+    }
+
+    fun finishPicker(id: String, target: Uri?, tree: Boolean, onSaved: (Uri, String) -> Unit) {
+        fun finish() {
+            val active = workspace
+            active.inPicker = false
+            if (target == null) return
+            if (tree) saveInto(target, onSaved) else saveTo(target, onSaved)
+        }
+        if (workspace.id == id) {
+            if (workspace.inPicker) finish()
+            return
+        }
+        if (work != Work.Idle) return
+        inputHandled = true
+        work = Work.Running("Checking copies")
+        job = viewModelScope.launch {
+            try {
+                val restored = Workspace(getApplication(), id)
+                val (output, shared) = withContext(Dispatchers.IO) {
+                    OutputReceipt.read(restored.receipt, restored.output)
+                }
+                restored.shared = shared
+                workspace = restored
+                counter = output.files.maxOf { it.file.parentFile?.name?.toIntOrNull() ?: 0 } + 1
+                work = Work.Finished(output)
+                finish()
+            } catch (stopped: CancellationException) {
+                throw stopped
+            } catch (_: Exception) {
+                work = Work.Idle
+                problem = "Android cleared a prepared file. Choose the originals again."
+                if (target != null && !tree) withContext(Dispatchers.IO) { discard(target) }
+            }
+        }
+    }
+
     /** Writes the only result file to the document the person created. */
     fun saveTo(target: Uri, onSaved: (Uri, String) -> Unit) {
         val finished = work as? Work.Finished
@@ -390,6 +456,14 @@ internal class ExtraSession(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        if (source.exactSize) {
+            val length = runCatching {
+                getApplication<Application>().contentResolver.openFileDescriptor(target, "r")?.use { it.statSize }
+            }.getOrNull()
+            if (length != null && length >= 0 && length != source.size) {
+                throw ToolException("The saved size changed. Choose a different folder or share the verified copies.")
+            }
+        }
     }
 
     private fun discard(target: Uri) {
@@ -430,7 +504,8 @@ internal class ExtraSession(app: Application) : AndroidViewModel(app) {
 
         private fun sweep(context: Context) {
             val old = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-            for (folder in listOf(File(context.cacheDir, "extras/in"), ExtraShareProvider.outputRoot(context))) {
+            for (folder in listOf(File(context.cacheDir, "extras/in"), File(context.cacheDir, "extras/pending"),
+                ExtraShareProvider.outputRoot(context))) {
                 folder.listFiles()?.filter { it.lastModified() < old }?.forEach(File::deleteRecursively)
             }
         }

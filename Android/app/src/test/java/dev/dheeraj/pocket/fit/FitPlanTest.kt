@@ -57,6 +57,15 @@ class FitPlanTest {
         }
     }
 
+    @Test fun largerBatchesKeepCustomLimitsOverTenMegabytes() {
+        val batch = FitDraft(limit = "99999", maxKB = MAX_SET_KB)
+        assertEquals(99999, batch.kb)
+        assertEquals("99.999", batch.switchUnit(true).limit)
+        assertEquals(100000, batch.copy(limit = "100", mb = true).kb)
+        assertNull(batch.copy(limit = "100.001", mb = true).kb)
+        assertNull(batch.spec())
+    }
+
     @Test fun decimalMegabytesAndUnitChangesAreByteExact() {
         assertEquals(1_499_999, FitDraft(limit = "1.5", mb = true).spec()?.maxBytes)
         assertEquals(1_499_999, FitDraft(limit = "1,5", mb = true).spec()?.maxBytes)

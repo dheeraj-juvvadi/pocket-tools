@@ -159,11 +159,34 @@ class ExtraFilesAndroidTest {
             val target = File(folder, "out.${format.name}")
             val options = PhotoOptions(SizeRule.Under(120_000), Resize.LongEdge(1000), format, keepDetails = false)
             val made = PhotoEngine.process(source, options, target, BUDGET) {}
-            assertTrue("$format ${target.length()}", target.length() in 1..120_000)
+            assertTrue("$format ${target.length()}", target.length() in 1 until 120_000)
             assertTrue("$format stays upright", made.height > made.width)
             assertEquals(format, PhotoEngine.formatOf(target))
             assertTrue(PhotoEngine.details(target).isEmpty())
         }
+    }
+
+    @Test fun exactCeilingIsCheckedAfterCameraDetailsAreAdded() {
+        val source = photo("original.jpg") {
+            setAttribute(ExifInterface.TAG_MODEL, "Pocket optics")
+            setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "A".repeat(14_000))
+        }
+        val before = source.readBytes()
+        val strict = File(folder, "strict.jpg")
+        val resized = File(folder, "metadata.jpg")
+        val keep = PhotoOptions(SizeRule.Under(source.length()), Resize.Original, PhotoFormat.Jpeg, keepDetails = true)
+        val first = PhotoEngine.process(source, keep, strict, BUDGET) {}
+        assertTrue(first.bytes in 1 until source.length())
+        val cap = 73_000L
+        val smaller = PhotoEngine.process(source, keep.copy(rule = SizeRule.Under(cap)), resized, BUDGET) {}
+        assertEquals(smaller.bytes, resized.length())
+        assertTrue(resized.length() in 1 until cap)
+        assertEquals("Pocket optics", ExifInterface(resized).getAttribute(ExifInterface.TAG_MODEL))
+        assertEquals(14_000, ExifInterface(resized).getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION)!!.length)
+        assertThrows(ToolException::class.java) {
+            PhotoEngine.process(source, keep.copy(rule = SizeRule.Under(9_000)), File(folder, "too-small.jpg"), BUDGET) {}
+        }
+        assertArrayEquals(before, source.readBytes())
     }
 
     @Test fun cleaningKeepsPixelsAndDirection() {

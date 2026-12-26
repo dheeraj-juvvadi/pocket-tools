@@ -40,7 +40,12 @@ fun VideoScreen(id: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit, 
         VideoModel(context.applicationContext as Application, requireNotNull(VideoTool.of(id)))
     }
     val before = rememberSaveable(id, saver = Saver(save = { _: Bundle -> model.bookmark() }, restore = { it })) { Bundle() }
-    LaunchedEffect(initial) { model.start(initial, before) }
+    // Registration below may synchronously deliver a pending CreateDocument result after process
+    // death. Begin restoring the source first, so save() waits for it instead of discarding the result.
+    DisposableEffect(model, initial) {
+        model.start(initial, before)
+        onDispose { }
+    }
     val open = model.editing
     val saved = model.saved
     val progress = model.progress

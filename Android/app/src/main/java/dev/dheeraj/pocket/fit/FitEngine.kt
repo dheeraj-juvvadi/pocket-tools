@@ -150,23 +150,28 @@ internal object FitEngine {
     }
 
     fun save(resolver: ContentResolver, input: FitInput, output: FitOutput, uri: Uri): String {
-        if (uri == input.photo.uri || uri.scheme != ContentResolver.SCHEME_CONTENT) {
+        val bytes = output.checkedBytes()
+        return save(resolver, input.photo.uri, uri, output.filename, bytes.size.toLong()) { it.write(bytes) }
+    }
+
+    internal fun save(resolver: ContentResolver, original: Uri, uri: Uri, filename: String, size: Long,
+                      write: (java.io.OutputStream) -> Unit): String {
+        if (uri == original || uri.scheme != ContentResolver.SCHEME_CONTENT) {
             throw FitLimit("Choose a different file to protect the original.")
         }
-        val bytes = output.checkedBytes()
         val stream = resolver.openOutputStream(uri, "wt") ?: throw IOException("Save location unavailable.")
-        stream.use { it.write(bytes) }
+        stream.use(write)
         val storedSize = runCatching {
             resolver.openFileDescriptor(uri, "r")?.use { it.statSize }?.takeIf { it >= 0 }
         }.getOrNull()
-        if (storedSize != null && storedSize != bytes.size.toLong()) {
+        if (storedSize != null && storedSize != size) {
             throw FitLimit("The saved size changed. Choose another folder or share the verified copy.")
         }
         return try {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
-            }?.takeIf { !it.isNullOrBlank() } ?: output.filename
-        } catch (_: Exception) { output.filename }
+            }?.takeIf { !it.isNullOrBlank() } ?: filename
+        } catch (_: Exception) { filename }
     }
 
     /** Keep only explicitly shared copies in the existing, read-only output provider. */

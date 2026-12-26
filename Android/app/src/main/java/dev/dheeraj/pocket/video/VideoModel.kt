@@ -40,9 +40,12 @@ internal class Editing(val source: VideoSource, val film: Film, val desk: Desk, 
     var poster by mutableStateOf<Bitmap?>(null)
         private set
 
+    private var lastTileSize: Pair<Int, Int>? = null
+
     /** Fills [count] pictures, spread out first, so the whole strip takes shape quickly. */
     suspend fun fill(count: Int, width: Int, height: Int) {
-        if (stills == null || tiles.size == count && tiles.none { it == null }) return
+        if (stills == null || lastTileSize == (width to height) && tiles.size == count && tiles.none { it == null }) return
+        lastTileSize = width to height
         val pictures = arrayOfNulls<Bitmap>(count)
         suspend fun put(at: Int, exact: Boolean) {
             val time = film.firstUs + (film.lengthUs - film.firstUs) * (2 * at + 1) / (2 * count)

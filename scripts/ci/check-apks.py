@@ -30,7 +30,7 @@ def check_apk(edition: str, build: str, extractor: bytes) -> None:
         bundled_reader = any(name.startswith("assets/mlkit-google-ocr-models/") for name in apk.namelist())
         if bundled_reader != (edition == "full"):
             raise SystemExit(f"Wrong text recognition configuration in {edition}")
-        if "assets/colour-test.mp4" in apk.namelist():
+        if {"assets/colour-test.mp4", "assets/portrait-test.mp4"}.intersection(apk.namelist()):
             raise SystemExit("Test media must stay out of the app")
         if edition == "full":
             if abis != {"arm64-v8a"}:

@@ -216,7 +216,9 @@ private fun Timeline(open: Editing) {
             }
         }) {
         val count = (maxWidth / 38.dp).toInt().coerceIn(6, 18)
-        LaunchedEffect(open, count) { open.fill(count, 160, 172) }
+        val edge = stripDecodeEdge(open.film.width, open.film.height, (constraints.maxWidth + count - 1) / count,
+            constraints.maxHeight)
+        LaunchedEffect(open, count, edge) { open.fill(count, edge, edge) }
         Row(Modifier.fillMaxSize()) {
             for (index in 0 until count) {
                 val tile = open.tiles.getOrNull(index)

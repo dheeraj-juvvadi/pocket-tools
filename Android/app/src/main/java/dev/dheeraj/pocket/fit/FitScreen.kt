@@ -3,6 +3,7 @@ package dev.dheeraj.pocket.fit
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -42,7 +43,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -60,21 +65,35 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.dheeraj.pocket.ui.Header
 import dev.dheeraj.pocket.ui.PocketArt
 import dev.dheeraj.pocket.ui.ToolButton
+import kotlinx.coroutines.launch
 
 @Composable
-fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit) {
+fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
+              onSeveral: ((List<Uri>, Int) -> Unit)? = null) {
     val session: FitSession = viewModel()
+    val scope = rememberCoroutineScope()
+    val before = rememberSaveable(saver = Saver(save = { _: Bundle -> session.bookmark() }, restore = { it })) { Bundle() }
+    DisposableEffect(session, initial) {
+        session.restore(before, initial)
+        onDispose { }
+    }
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val snackbar = remember { SnackbarHostState() }
     val savedCallback = rememberUpdatedState(onSaved)
     val next by rememberUpdatedState(dev.dheeraj.pocket.ui.LocalNextAction.current)
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
-        it?.let(session::open)
+    fun picked(result: List<Uri>) {
+        val photos = result.distinct()
+        when {
+            photos.isEmpty() -> Unit
+            photos.size == 1 -> session.open(photos.first())
+            photos.size > 100 -> session.notice = "Choose up to 100 photos."
+            onSeveral != null -> onSeveral(photos, session.draft.kb ?: 100)
+            else -> session.notice = "Choose one photo."
+        }
     }
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        it?.let(session::open)
-    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100), ::picked)
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::picked)
     val destination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) {
         session.finishSave(it)
     }
@@ -89,11 +108,13 @@ fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit)
     }
     fun save() {
         focus.clearFocus()
-        val name = session.startSave() ?: return
-        try { destination.launch(name) }
-        catch (_: Exception) {
-            session.finishSave(null)
-            session.notice = "Can’t open a save location. Try Share instead."
+        scope.launch {
+            val name = session.startSave() ?: return@launch
+            try { destination.launch(name) }
+            catch (_: Exception) {
+                session.finishSave(null)
+                session.notice = "Can’t open a save location. Try Share instead."
+            }
         }
     }
 
@@ -164,16 +185,20 @@ private fun FitEntry(session: FitSession, choose: () -> Unit, files: () -> Unit)
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             PocketArt("photo", Modifier.size(172.dp))
-            Text(if (session.loading) "Opening photo" else "A photo for a form",
+            Text(when {
+                session.writing -> "Saving copy"
+                session.loading -> "Opening photo"
+                else -> "Photos for a form"
+            },
                 style = MaterialTheme.typography.headlineLarge, color = colors.primary, textAlign = TextAlign.Center)
-            if (session.loading) {
+            if (session.loading || session.writing) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else {
-                Text(session.problem ?: "Set a file limit and save a JPEG that fits. Your original stays untouched.",
+                Text(session.problem ?: "Choose a photo or a set. Save new copies under your KB or MB limit.",
                     style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
                     color = if (session.problem == null) colors.onSurfaceVariant else colors.error,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                ToolButton("Choose a photo", Icons.Outlined.PhotoLibrary, choose, Modifier.fillMaxWidth())
+                ToolButton("Choose photos", Icons.Outlined.PhotoLibrary, choose, Modifier.fillMaxWidth())
                 TextButton(onClick = files, modifier = Modifier.heightIn(min = 48.dp)) {
                     Icon(Icons.Outlined.FolderOpen, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))

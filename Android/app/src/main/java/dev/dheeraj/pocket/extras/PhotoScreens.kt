@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -56,6 +57,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.dheeraj.pocket.fit.FitDraft
+import dev.dheeraj.pocket.fit.LimitChooser
+import dev.dheeraj.pocket.fit.MAX_SET_KB
+import dev.dheeraj.pocket.fit.displayBytes
+import dev.dheeraj.pocket.fit.exactBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -75,6 +81,7 @@ internal class PhotoSource(imported: ImportedFile, val dimensions: Size, val det
 internal suspend fun ExtraSession.importPhotos(
     uris: List<Uri>, ticker: Ticker, readDetails: Boolean, into: MutableList<PhotoSource>,
 ) {
+    if (uris.size > 100 - into.size) throw ToolException("Choose up to 100 photos at a time.")
     val skipped = ArrayList<String>()
     uris.forEachIndexed { index, uri ->
         ticker.step(index, uris.size)
@@ -144,21 +151,27 @@ private fun photoStart(ready: Boolean, fact: String, session: ExtraSession, pick
 
 private enum class Shape(val label: String) { Original("Original"), Edge("Longest side"), Exact("Exact") }
 
-private class ShrinkState : Closeable {
+private class ShrinkState(initialLimitKB: Int?) : Closeable {
+    val fitting = initialLimitKB != null
     val photos = mutableStateListOf<PhotoSource>()
-    var toLimit by mutableStateOf(false)
+    var toLimit by mutableStateOf(fitting)
+    var together by mutableStateOf(false)
     var quality by mutableFloatStateOf(80f)
-    val limit = LimitState(200_000)
+    var limit by mutableStateOf(FitDraft(limit = (initialLimitKB ?: 200).toString(), maxKB = MAX_SET_KB))
     var shape by mutableStateOf(Shape.Original)
     var edge by mutableIntStateOf(2048)
     var width by mutableStateOf("")
     var height by mutableStateOf("")
-    var format: PhotoFormat? by mutableStateOf(null)
+    var format: PhotoFormat? by mutableStateOf(if (fitting) PhotoFormat.Jpeg else null)
     var strip by mutableStateOf(true)
 
     /** Null while a number is missing or out of range. */
     fun options(): PhotoOptions? {
-        val rule = if (toLimit) SizeRule.Under(limit.bytes ?: return null) else SizeRule.Quality(quality.roundToInt())
+        val rule = if (toLimit) {
+            val kb = limit.kb ?: return null
+            if (together && kb < photos.size) return null
+            SizeRule.Under(kb * 1_000L)
+        } else SizeRule.Quality(quality.roundToInt())
         val resize = when (shape) {
             Shape.Original -> Resize.Original
             Shape.Edge -> Resize.LongEdge(edge)
@@ -178,8 +191,8 @@ private class ShrinkState : Closeable {
 }
 
 @Composable
-internal fun ShrinkPhotosScreen(entry: ExtraTool, session: ExtraSession, delivery: Delivery, onBack: () -> Unit) {
-    val state = session.state { ShrinkState() }
+internal fun ShrinkPhotosScreen(entry: ExtraTool, session: ExtraSession, delivery: Delivery, onBack: () -> Unit, initialLimitKB: Int? = null) {
+    val state = session.state { ShrinkState(initialLimitKB) }
     val app = LocalContext.current.applicationContext as Application
     val picker = rememberPhotoPicker(session, many = true) { uris ->
         session.load("Opening") { session.importPhotos(uris, this, readDetails = false, state.photos) }
@@ -194,15 +207,24 @@ internal fun ShrinkPhotosScreen(entry: ExtraTool, session: ExtraSession, deliver
             entry.title, onBack,
             rail = {
                 session.problem?.let { Problem(it) }
-                Actions { PrimaryButton("Shrink ${count(photos.size, "photo")}", { options?.let { session.shrink(app, photos.toList(), it) } }, enabled = options != null) }
+                val verb = if (state.toLimit) "Fit" else "Shrink"
+                Actions {
+                    PrimaryButton("$verb ${count(photos.size, "photo")}", {
+                        options?.let { session.shrink(app, photos.toList(), it, state.together && photos.size > 1) }
+                    }, enabled = options != null && photos.isNotEmpty())
+                }
             },
         ) {
             ScrollingContentWide {
                 val total = photos.sumOf { it.size }
                 val (value, unit) = Sizes.split(total)
-                Figure(value, unit, photos.singleOrNull()?.let { "${it.name} · ${it.dimensions.width} × ${it.dimensions.height}" } ?: "${photos.size} photos", Modifier.padding(horizontal = Gutter))
+                Figure(value, unit, photos.singleOrNull()?.let { "${it.name} · ${it.dimensions.width} × ${it.dimensions.height}" } ?: "${photos.size} original photos", Modifier.padding(horizontal = Gutter))
                 Spacer(Modifier.height(16.dp))
-                Tray(photos, picker.gallery)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val slots = minOf(4, photos.size + 1)
+                    val tile = ((maxWidth - Gutter * 2 - 10.dp * (slots - 1)) / slots).coerceIn(61.dp, 88.dp)
+                    Tray(photos, picker.gallery, tile)
+                }
                 Spacer(Modifier.height(20.dp))
                 Column(Modifier.padding(horizontal = Gutter)) { ShrinkSettings(state, options, app) }
             }
@@ -218,10 +240,21 @@ private fun ScrollingContentWide(content: @Composable ColumnScope.() -> Unit) = 
 @Composable
 private fun ShrinkSettings(state: ShrinkState, options: PhotoOptions?, app: Application) {
     val lossless = state.format == PhotoFormat.Png
-    Setting("Size", if (state.toLimit || lossless) null else "${state.quality.roundToInt()}% quality") {
-        Segmented(listOf(false to "Quality", true to "Under a limit"), state.toLimit, { state.toLimit = it })
+    Setting(if (state.fitting) "Apply the limit to" else "Size", if (state.toLimit || lossless) null else "${state.quality.roundToInt()}% quality") {
+        if (!state.fitting) {
+            Segmented(listOf(false to "Quality", true to "Under a limit"), state.toLimit, { state.toLimit = it })
+        }
         if (state.toLimit) {
-            LimitPicker(state.limit, listOf(50_000, 100_000, 200_000, 500_000, 1_000_000))
+            val many = state.photos.size > 1
+            if (many) {
+                Segmented(listOf(false to "Each photo", true to "Together"), state.together, { state.together = it })
+            }
+            LimitChooser(state.limit, enabled = true) { value, _ -> state.limit = value }
+            val problem = state.limit.problem ?: if (many && state.together && (state.limit.kb ?: 0) < state.photos.size)
+                "Use at least 1 KB per photo, or remove a photo." else null
+            val rule = if (many && state.together) "All ${state.photos.size} files together" else "Each file"
+            Text(problem ?: "$rule will be under ${state.limit.capLabel}.",
+                style = ExtraType.support, color = if (problem != null) MaterialTheme.colorScheme.error else quiet)
         } else {
             if (lossless) Text("PNG keeps every pixel, so quality doesn't apply.", style = ExtraType.support, color = quiet)
             else Slider(
@@ -233,7 +266,7 @@ private fun ShrinkSettings(state: ShrinkState, options: PhotoOptions?, app: Appl
         }
     }
     Setting("Dimensions") {
-        Segmented(Shape.entries.map { it to it.label }, state.shape, { state.shape = it })
+        Segmented(Shape.entries.map { it to if (it == Shape.Original && state.toLimit) "Auto" else it.label }, state.shape, { state.shape = it })
         when (state.shape) {
             Shape.Original -> Unit
             Shape.Edge -> Presets(listOf(1080, 1600, 2048, 4096).map { it to "$it px" }, state.edge, { state.edge = it })
@@ -286,24 +319,48 @@ private fun Estimate(photo: PhotoSource?, options: PhotoOptions?, app: Applicati
     Text("First photo: $text", style = ExtraType.support, color = quiet)
 }
 
-private fun ExtraSession.shrink(app: Application, photos: List<PhotoSource>, options: PhotoOptions) = produce("Shrinking photos") { folder ->
+private class FittedPhoto(val index: Int, val source: PhotoSource, val file: File, val result: PhotoResult)
+
+private fun ExtraSession.shrink(app: Application, photos: List<PhotoSource>, options: PhotoOptions, together: Boolean) =
+    produce(if (options.rule is SizeRule.Under) "Fitting photos" else "Shrinking photos") { folder ->
     val budget = PhotoEngine.pixelBudget(app)
-    val made = photos.mapIndexed { index, photo ->
-        step(index, photos.size)
+    val upload = (options.rule as? SizeRule.Under)?.let { UploadBudget(it.bytes, together, photos.size) }
+    // A tiny original can donate unused space to a bigger photo. Restore the pick order for save and share.
+    val order = if (upload?.together == true) photos.indices.sortedBy { photos[it].size } else photos.indices.toList()
+    val made = order.mapIndexed { position, index ->
+        step(position, photos.size)
+        val photo = photos[index]
         val target = File(folder, "$index")
-        photo to (target to PhotoEngine.process(photo.file, options, target, budget, ::check))
-    }
+        val plan = if (upload == null) options else options.copy(rule = SizeRule.Under(upload.nextLimit()))
+        val result = try { PhotoEngine.process(photo.file, plan, target, budget, ::check) }
+        catch (error: ToolException) { throw ToolException("Photo ${index + 1}. ${error.message}", error) }
+        upload?.record(target.length())
+        FittedPhoto(index, photo, target, result)
+    }.sortedBy { it.index }
+    check(upload == null || upload.verified())
     step(photos.size, photos.size)
-    val names = FileNames.unique(made.map { (photo, result) -> "${FileNames.stem(photo.name)} small.${result.second.format.extension}" })
+    val names = FileNames.unique(made.map { copy ->
+        val stem = FileNames.stem(copy.source.name)
+        val number = (copy.index + 1).toString().padStart(2, '0')
+        val name = if (stem.length >= 7 && stem.all(Char::isDigit)) "Photo $number" else "$stem small"
+        "$name.${copy.result.format.extension}"
+    })
     var limited = 0
-    val files = made.zip(names) { (photo, result), name ->
-        val (file, info) = result
+    val files = made.zip(names) { copy, name ->
+        val info = copy.result
         val renamed = File(folder, name)
-        if (!file.renameTo(renamed)) throw IOException("rename failed")
-        if (options.resize == Resize.Original && options.rule is SizeRule.Quality && info.width < photo.dimensions.width) limited++
-        OutputFile(renamed, name, info.format.mime, "${info.width} × ${info.height}")
+        if (!copy.file.renameTo(renamed)) throw IOException("rename failed")
+        if (options.resize == Resize.Original && options.rule is SizeRule.Quality && info.width < copy.source.dimensions.width) limited++
+        val exact = if (upload == null) "" else " · ${exactBytes(info.bytes)}"
+        OutputFile(renamed, name, info.format.mime, "${info.width} × ${info.height}$exact", exactSize = upload != null)
     }
-    Output(files, photos.sumOf { it.size }, if (limited > 0) "${count(limited, "photo")} had too many pixels for this phone's memory and came out smaller." else null)
+    val note = when {
+        upload?.together == true -> "Together · ${exactBytes(upload.used)}, under ${displayBytes(upload.limit)}."
+        upload != null -> "Each file is under ${displayBytes(upload.limit)}."
+        limited > 0 -> "${count(limited, "photo")} came out smaller to fit this phone’s memory."
+        else -> null
+    }
+    Output(files, photos.sumOf { it.size }, note)
 }
 
 // Remove details

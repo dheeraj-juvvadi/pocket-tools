@@ -16,9 +16,11 @@ import android.os.Build
 import android.util.Size
 import androidx.annotation.RequiresApi
 import androidx.exifinterface.media.ExifInterface
+import dev.dheeraj.pocket.fit.TrialBuffer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -26,7 +28,8 @@ import kotlin.math.sqrt
 
 internal sealed interface SizeRule {
     data class Quality(val percent: Int) : SizeRule
-    data class Under(val bytes: Long) : SizeRule
+    /** Exclusive, including metadata in the final output. */
+    data class Under(val bytes: Long) : SizeRule { init { require(bytes in 2..Int.MAX_VALUE.toLong()) } }
 }
 
 internal sealed interface Resize {
@@ -92,18 +95,43 @@ internal object PhotoEngine {
         if (untouched && options.rule is SizeRule.Under) {
             // Already small enough. Encoding it again could only lose detail.
             copy(source, format, target, options.keepDetails)
-            if (target.length() <= options.rule.bytes) return PhotoResult(format, size.width, size.height, target.length())
+            if (target.length() in 1 until options.rule.bytes) return PhotoResult(format, size.width, size.height, target.length())
         }
         check()
 
-        val bitmap = shaped(source, options.resize, budget)
-        check()
-        val encoded = when (val rule = options.rule) {
-            is SizeRule.Quality -> Encoded(encode(bitmap, format, rule.percent), bitmap.width, bitmap.height)
-            is SizeRule.Under -> underLimit(bitmap, format, rule.bytes, options.resize is Resize.Exact, check)
+        // Decode towards the file budget. A 50 MP source should not allocate a full-size raster
+        // and run the encoder twice at that size just to create a 50 KB copy.
+        val targetPixels = if (options.rule is SizeRule.Under && options.resize == Resize.Original)
+            minOf(budget, (options.rule.bytes * 36).coerceAtLeast(500_000L)) else budget
+        val bitmap = shaped(source, options.resize, targetPixels)
+        val encoded = try {
+            check()
+            when (val rule = options.rule) {
+                is SizeRule.Quality -> Encoded(encode(bitmap, format, rule.percent), bitmap.width, bitmap.height)
+                is SizeRule.Under -> {
+                    // EXIF is inserted by the platform after encoding. Measure the actual overhead
+                    // and re-encode from the original raster when it consumes our remaining space.
+                    var allowance = rule.bytes - 1
+                    repeat(4) {
+                        if (allowance < 1) throw ToolException("The photo details alone are too large. Turn on Remove details.")
+                        val trial = underLimit(bitmap, format, allowance, options.resize is Resize.Exact, check)
+                        target.writeBytes(trial.bytes)
+                        if (options.keepDetails) copyDetails(source, target)
+                        check()
+                        val final = target.length()
+                        if (final in 1 until rule.bytes) return PhotoResult(format, trial.width, trial.height, final)
+                        val addedBytes = (final - trial.bytes.size).coerceAtLeast(0L)
+                        // JPEG quality has discrete steps. Subtract the full measured overhead
+                        // from the cap, even when the encoder undershot its previous allowance.
+                        allowance = minOf(allowance - 1L, rule.bytes - 1L - addedBytes)
+                    }
+                    throw ToolException("This photo needs a larger limit. Try removing its details.")
+                }
+            }
+        } finally {
+            bitmap.recycle()
         }
-        bitmap.recycle()
-        if (untouched && options.rule is SizeRule.Quality && encoded.bytes.size >= source.length()) {
+        if (untouched && encoded.bytes.size >= source.length()) {
             copy(source, format, target, options.keepDetails)
             return PhotoResult(format, size.width, size.height, target.length())
         }
@@ -117,22 +145,30 @@ internal object PhotoEngine {
     private fun underLimit(bitmap: Bitmap, format: PhotoFormat, limit: Long, fixedShape: Boolean, check: () -> Unit): Encoded {
         var scaled = bitmap
         var scaledBy = 1.0
-        val found = SizeFit.find(
-            target = limit,
-            lossy = format != PhotoFormat.Png,
-            // A form that asks for exact pixels gets them, at whatever quality that takes.
-            floor = if (fixedShape) 5 else 45,
-            smallestScale = if (fixedShape) 1.0 else 0.05,
-        ) { quality, scale ->
-            check()
-            if (scale != scaledBy) {
-                val width = max(1, (bitmap.width * scale).roundToInt())
-                val height = max(1, (bitmap.height * scale).roundToInt())
-                scaled = bitmap.shrunkTo(width, height)
-                scaledBy = scale
+        val found = try {
+            SizeFit.find(
+                target = limit,
+                lossy = format != PhotoFormat.Png,
+                // A form that asks for exact pixels gets them, at whatever quality that takes.
+                floor = if (fixedShape) 5 else 45,
+                smallestScale = if (fixedShape) 1.0 else 0.5 / max(bitmap.width, bitmap.height),
+            ) { quality, scale ->
+                check()
+                if (scale != scaledBy) {
+                    val width = max(1, (bitmap.width * scale).roundToInt())
+                    val height = max(1, (bitmap.height * scale).roundToInt())
+                    if (scaled !== bitmap) scaled.recycle()
+                    scaled = bitmap.shrunkTo(width, height)
+                    scaledBy = scale
+                }
+                val out = TrialBuffer(limit.toInt())
+                writeEncoded(scaled, format, quality, out)
+                val result = out.finish()
+                val candidate = result.data?.let { Encoded(it, scaled.width, scaled.height) }
+                SizeFit.Attempt(candidate, result.count)
             }
-            val bytes = encode(scaled, format, quality)
-            SizeFit.Attempt(Encoded(bytes, scaled.width, scaled.height), bytes.size.toLong())
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
         }
         return found ?: throw ToolException(
             if (fixedShape) "This photo can't be that small at these exact dimensions. Raise the limit or use fewer pixels."
@@ -226,8 +262,17 @@ internal object PhotoEngine {
 
     private fun encode(bitmap: Bitmap, format: PhotoFormat, quality: Int): ByteArray {
         val out = ByteArrayOutputStream()
+        writeEncoded(bitmap, format, quality, out)
+        return out.toByteArray()
+    }
+
+    private fun writeEncoded(bitmap: Bitmap, format: PhotoFormat, quality: Int, out: OutputStream) {
         val done = when (format) {
-            PhotoFormat.Jpeg -> flat(bitmap).compress(Bitmap.CompressFormat.JPEG, quality, out)
+            PhotoFormat.Jpeg -> {
+                val rgb = flat(bitmap)
+                try { rgb.compress(Bitmap.CompressFormat.JPEG, quality, out) }
+                finally { if (rgb !== bitmap) rgb.recycle() }
+            }
             PhotoFormat.Png -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             PhotoFormat.WebP -> {
                 @Suppress("DEPRECATION")
@@ -237,7 +282,6 @@ internal object PhotoEngine {
             }
         }
         if (!done) throw IOException("encoder failed")
-        return out.toByteArray()
     }
 
     /** JPG has no transparency. White is what people expect behind it. */

@@ -9,6 +9,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 internal const val MAX_KB = 10_000
+internal const val MAX_SET_KB = 100_000
 internal const val MAX_EDGE = 8_192
 internal const val MAX_PIXELS = 12_000_000L
 
@@ -22,16 +23,17 @@ internal data class FitDraft(
     val height: String = "",
     val framing: Framing = Framing.Fit,
     val x: Float = .5f,
-    val y: Float = .5f
+    val y: Float = .5f,
+    val maxKB: Int = MAX_KB
 ) {
     private fun number(input: String, maximum: Int): Int? =
         input.takeIf { text -> text.all { it in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 1..maximum }
 
     val kb: Int? get() {
-        if (!mb) return number(limit, MAX_KB)
+        if (!mb) return number(limit, maxKB)
         val decimal = limit.replace(',', '.')
-        if (decimal.length > 6 || !decimal.matches(Regex("[0-9]{0,2}([.][0-9]{0,3})?"))) return null
-        return decimal.toBigDecimalOrNull()?.movePointRight(3)?.toInt()?.takeIf { it in 1..MAX_KB }
+        if (decimal.length > 7 || !decimal.matches(Regex("[0-9]{0,3}([.][0-9]{0,3})?"))) return null
+        return decimal.toBigDecimalOrNull()?.movePointRight(3)?.toInt()?.takeIf { it in 1..maxKB }
     }
 
     fun switchUnit(next: Boolean): FitDraft {
@@ -49,8 +51,8 @@ internal data class FitDraft(
     val w get() = number(width, MAX_EDGE)
     val h get() = number(height, MAX_EDGE)
     val problem: String? get() = when {
-        kb == null && mb -> "Enter 0.001 to 10 MB, using up to three decimal places."
-        kb == null -> "Enter a whole number from 1 to 10,000 KB."
+        kb == null && mb -> "Enter 0.001 to ${maxKB / 1_000} MB, using up to three decimal places."
+        kb == null -> "Enter a whole number from 1 to ${String.format(Locale.US, "%,d", maxKB)} KB."
         !exact -> null
         w == null || h == null -> "Enter a width and height from 1 to 8,192 pixels."
         w!!.toLong() * h!! > MAX_PIXELS -> "Use 12 megapixels or less."
@@ -58,7 +60,7 @@ internal data class FitDraft(
     }
 
     fun spec(): FitSpec? {
-        if (problem != null) return null
+        if (problem != null || (kb ?: 0) > MAX_KB) return null
         return FitSpec(kb!!, if (exact) Dimensions(w!!, h!!) else null, framing, x, y)
     }
 }

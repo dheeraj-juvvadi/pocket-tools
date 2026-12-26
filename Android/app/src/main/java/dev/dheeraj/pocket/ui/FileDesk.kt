@@ -130,7 +130,7 @@ internal fun relatedTools(mimes: List<String>): List<String> {
     if (mimes.isEmpty()) return emptyList()
     if (mimes.all { it.startsWith("image/") && it != "image/svg+xml" }) {
         return if (mimes.size == 1) listOf("photo","fit","redact","scan","text","photo-clean","qr-read","palette","photo-compress","images-to-pdf")
-        else listOf("scan","stitch","images-to-pdf","photo-compress","photo-clean")
+        else listOf("fit","scan","stitch","images-to-pdf","photo-compress","photo-clean")
     }
     if (mimes.all { it == "application/pdf" }) return if (mimes.size > 1) listOf("pdf-merge") else
         listOf("pdf-sign","pdf-compress","pdf-organize","pdf-split","pdf-password","pdf-to-images","pdf-merge")

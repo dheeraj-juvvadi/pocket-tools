@@ -103,8 +103,9 @@ internal object SizeFit {
         smallestScale: Double = 0.05,
         encode: (quality: Int, scale: Double) -> Attempt<T>,
     ): T? {
+        require(target > 0 && smallestScale > 0 && smallestScale <= 1)
         var scale = 1.0
-        while (scale >= smallestScale) {
+        while (true) {
             val first = encode(if (lossy) TOP else 100, scale)
             if (first.size <= target) return first.value
             var smallest = first
@@ -122,10 +123,11 @@ internal object SizeFit {
                     return best.value
                 }
             }
-            // Size follows area, roughly. Step at least 10% so this always ends.
-            scale *= minOf(0.9, kotlin.math.sqrt(target.toDouble() / smallest.size) * 0.97)
+            if (scale == smallestScale) return null
+            // Make at least 10% progress, without skipping the last viable size.
+            val step = minOf(0.9, kotlin.math.sqrt(target.toDouble() / smallest.size) * 0.97)
+            scale = maxOf(smallestScale, scale * step)
         }
-        return null
     }
 
     private const val TOP = 95

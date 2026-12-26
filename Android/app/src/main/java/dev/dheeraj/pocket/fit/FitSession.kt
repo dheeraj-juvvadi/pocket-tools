@@ -2,6 +2,7 @@ package dev.dheeraj.pocket.fit
 
 import android.app.Application
 import android.net.Uri
+import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -22,7 +24,8 @@ internal class FitSession(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val gate = Mutex()
     private var task: Job? = null
-    private var pending: FitOutput? = null
+    private var pending: FitCopy? = null
+    private var opening: Uri? = null
     private var started = false
     private var initialUri: Uri? = null
 
@@ -45,6 +48,21 @@ internal class FitSession(app: Application) : AndroidViewModel(app) {
     var shared by mutableStateOf<Uri?>(null)
     val ready get() = output != null && !loading && !writing && !preparing
 
+    fun bookmark(): Bundle = fitBookmark(input?.photo?.uri ?: opening, draft, pending)
+
+    fun restore(before: Bundle, initial: Uri?) {
+        if (started || !before.containsKey("limit")) return
+        started = true
+        initialUri = initial
+        draft = before.fitDraft()
+        val uri = before.getString("source")?.let(Uri::parse) ?: return
+        val id = before.getString("id")
+        if (id != null) {
+            pending = FitCopy(id, before.getString("name", "Photo.jpg"), before.getLong("size"), uri)
+            writing = true
+        } else open(uri, restoring = true)
+    }
+
     fun start(uri: Uri?, choose: () -> Unit) {
         if (started && initialUri == uri) return
         started = true
@@ -52,20 +70,24 @@ internal class FitSession(app: Application) : AndroidViewModel(app) {
         if (uri == null) choose() else open(uri)
     }
 
-    fun open(uri: Uri) {
+    fun open(uri: Uri, restoring: Boolean = false) {
         if (loading || writing) return
+        opening = uri
         task?.cancel()
         preparing = false
         loading = true
-        notice = null
+        if (!restoring) notice = null
         problem = null
         viewModelScope.launch {
             try {
                 val source = withContext(Dispatchers.IO) { gate.withLock { FitEngine.open(resolver, uri) } }
                 input = source
                 output = null
-                saved = null
-                draft = draft.copy(x = .5f, y = .5f)
+                opening = null
+                if (!restoring) {
+                    saved = null
+                    draft = draft.copy(x = .5f, y = .5f)
+                }
                 loading = false
                 refresh(immediate = true)
             } catch (e: CancellationException) {
@@ -81,6 +103,7 @@ internal class FitSession(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openFailed(reason: String) {
+        opening = null
         loading = false
         if (input == null) problem = reason else {
             notice = reason
@@ -146,26 +169,33 @@ internal class FitSession(app: Application) : AndroidViewModel(app) {
     }
 
     /** Pin the exact result the user saw while the system save picker is open. */
-    fun startSave(): String? {
+    suspend fun startSave(): String? {
         if (!ready) return null
-        pending = output
-        return pending?.filename
+        val original = input?.photo?.uri ?: return null
+        val selected = output ?: return null
+        writing = true
+        try {
+            pending = withContext(Dispatchers.IO) { FitCopy.prepare(getApplication(), original, selected) }
+            return pending?.name
+        } catch (stop: CancellationException) {
+            throw stop
+        } catch (_: Exception) {
+            notice = "Couldn’t prepare the copy. Check the free space on this phone."
+            return null
+        } finally {
+            if (pending == null) writing = false
+        }
     }
 
     fun finishSave(uri: Uri?) {
-        val selected = pending
+        val selected = pending ?: return
         pending = null
-        if (uri == null) return
-        val source = input
-        if (source == null || selected == null || selected !== output) {
-            notice = "Choose the photo again to save a fresh copy."
-            return
-        }
-        writing = true
         viewModelScope.launch {
             try {
-                val name = withContext(Dispatchers.IO) { FitEngine.save(resolver, source, selected, uri) }
-                saved = SavedFit(uri, name)
+                if (uri != null) {
+                    val name = withContext(Dispatchers.IO) { selected.write(getApplication(), uri) }
+                    saved = SavedFit(uri, name)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FitLimit) {
@@ -173,7 +203,9 @@ internal class FitSession(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 notice = "The copy couldn’t be saved. Try a different location."
             } finally {
+                withContext(NonCancellable + Dispatchers.IO) { selected.release(getApplication()) }
                 writing = false
+                if (input == null) open(selected.original, restoring = true)
             }
         }
     }

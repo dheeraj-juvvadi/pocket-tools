@@ -61,6 +61,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -89,8 +92,9 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun ExtraScreen(tool: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
-                sources: List<Uri> = emptyList(), link: String? = null) {
-    val entry = ExtraTools.find(tool)
+                sources: List<Uri> = emptyList(), link: String? = null, initialLimitKB: Int? = null) {
+    val found = ExtraTools.find(tool)
+    val entry = if (initialLimitKB != null && tool == ExtraTools.PHOTO_COMPRESS) found?.copy(title = "Fit to size") else found
     if (entry == null) {
         ToolFrame("Tool not found", onBack, rail = { Actions { PrimaryButton("Go back", onBack) } }) {
             Box(Modifier.padding(horizontal = Gutter)) { Problem("This version of Pocket doesn't have that tool.") }
@@ -120,7 +124,7 @@ fun ExtraScreen(tool: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit
         ExtraTools.PDF_TO_IMAGES -> PdfToImagesScreen(entry, session, delivery, onBack)
         ExtraTools.IMAGES_TO_PDF -> ImagesToPdfScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_PASSWORD -> PdfPasswordScreen(entry, session, delivery, onBack)
-        ExtraTools.PHOTO_COMPRESS -> ShrinkPhotosScreen(entry, session, delivery, onBack)
+        ExtraTools.PHOTO_COMPRESS -> ShrinkPhotosScreen(entry, session, delivery, onBack, initialLimitKB)
         ExtraTools.STITCH -> StitchScreen(entry, session, delivery, onBack)
         ExtraTools.REDACT -> RedactScreen(entry, session, delivery, onBack)
         ExtraTools.PHOTO_CLEAN -> CleanPhotosScreen(entry, session, delivery, onBack)
@@ -249,15 +253,36 @@ private class CreateNamed : ActivityResultContract<Pair<String, String>, Uri?>()
 @Composable
 internal fun rememberDelivery(session: ExtraSession, onSaved: (Uri, String) -> Unit): Delivery {
     val context = LocalContext.current
-    val file = rememberLauncherForActivityResult(CreateNamed()) { if (it != null) session.saveTo(it, onSaved) }
-    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
-        if (it != null) session.saveInto(it, onSaved)
+    val scope = rememberCoroutineScope()
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var preparing by remember { mutableStateOf(false) }
+    DisposableEffect(session) {
+        pending?.let(session::expectPicker)
+        onDispose { }
     }
+    fun deliver(uri: Uri?, tree: Boolean) {
+        val id = pending ?: return
+        pending = null
+        session.finishPicker(id, uri, tree, onSaved)
+    }
+    val file = rememberLauncherForActivityResult(CreateNamed()) { deliver(it, false) }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { deliver(it, true) }
     return Delivery(
         save = {
             val files = (session.work as? Work.Finished)?.output?.files.orEmpty()
-            session.launching {
-                if (files.size == 1) file.launch(files[0].name to files[0].mime) else if (files.size > 1) folder.launch(null)
+            if (!preparing && pending == null && files.isNotEmpty()) scope.launch {
+                preparing = true
+                try {
+                    pending = session.preparePicker() ?: return@launch
+                    if (files.size == 1) file.launch(files[0].name to files[0].mime) else folder.launch(null)
+                } catch (stop: kotlinx.coroutines.CancellationException) {
+                    throw stop
+                } catch (_: Exception) {
+                    deliver(null, files.size > 1)
+                    session.problem = "Can’t open a save location. Try sharing instead."
+                } finally {
+                    preparing = false
+                }
             }
         },
         share = {
@@ -304,18 +329,35 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
     ) {
         val single = output.files.singleOrNull()
         val picture = if (single != null) rememberPreview(single, 1080) else null
-        var inspect by remember(single) { mutableStateOf(false) }
-        if (single != null && picture != null && inspect) {
-            Dialog({ inspect = false }, DialogProperties(usePlatformDefaultWidth = false)) {
-                val proof = rememberPreview(single, if (single.mime == "application/pdf") 1600 else 5400) ?: picture
-                androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().padding(12.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Pinch to zoom", Modifier.weight(1f), color = quiet, style = ExtraType.support)
-                            TextButton({ inspect = false }) { Text("Done") }
+        var inspect by remember(output) { mutableStateOf<OutputFile?>(null) }
+        val exact = output.files.all { it.exactSize }
+        inspect?.let { current ->
+            Dialog({ inspect = null }, DialogProperties(usePlatformDefaultWidth = false)) {
+                androidx.compose.runtime.key(current) {
+                    val proof = rememberPreview(current, if (current.mime == "application/pdf") 1600 else 4096) ?: picture
+                    androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().padding(12.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Pinch to zoom", Modifier.weight(1f), color = quiet, style = ExtraType.support)
+                                TextButton({ inspect = null }) { Text("Done") }
+                            }
+                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                if (proof != null) {
+                                    MarkupSurface(proof, "Inspect output", Modifier.fillMaxSize(),
+                                        start = { _, _ -> null }, readOnly = true) { }
+                                } else Text(current.name, style = ExtraType.support)
+                            }
+                            if (output.files.size > 1) {
+                                val index = output.files.indexOf(current)
+                                FileLines(current, Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween) {
+                                    TextButton({ inspect = output.files[index - 1] }, enabled = index > 0) { Text("Previous") }
+                                    Text("${index + 1} of ${output.files.size}", style = ExtraType.support, color = quiet)
+                                    TextButton({ inspect = output.files[index + 1] }, enabled = index < output.files.lastIndex) { Text("Next") }
+                                }
+                            }
                         }
-                        MarkupSurface(proof, "Inspect output", Modifier.weight(1f).fillMaxWidth(),
-                            start = { _, _ -> null }, readOnly = true) { }
                     }
                 }
             }
@@ -323,7 +365,10 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
         val summary = @Composable {
             Column(Modifier.fillMaxWidth()) {
                 Spacer(Modifier.height(12.dp))
-                val (value, unit) = Sizes.split(total)
+                val (value, unit) = if (exact) {
+                    val measured = dev.dheeraj.pocket.fit.displayBytes(total)
+                    measured.substringBefore(' ') to measured.substringAfter(' ')
+                } else Sizes.split(total)
                 if (output.before != null) {
                     Figure(value, unit, listOfNotNull("was ${Sizes.format(output.before)}", Sizes.change(output.before, total)).joinToString(" · "))
                     Spacer(Modifier.height(16.dp))
@@ -346,7 +391,7 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
                 Column(Modifier.fillMaxSize().padding(horizontal = Gutter)) {
                     summary()
                     Box(Modifier.weight(1f).fillMaxWidth().clip(TileShape).background(MaterialTheme.colorScheme.surfaceContainer)
-                        .clickable(onClickLabel = "Inspect output") { inspect = true }, contentAlignment = Alignment.Center) {
+                        .clickable(onClickLabel = "Inspect output") { inspect = single }, contentAlignment = Alignment.Center) {
                         Image(
                             picture.asImageBitmap(), "First look at the new file",
                             Modifier.fillMaxSize().padding(6.dp), contentScale = ContentScale.Fit,
@@ -361,10 +406,13 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
                     item { summary() }
                     items(output.files) { file ->
                         Hairline()
-                        Row(Modifier.fillMaxWidth().then(if (single != null && picture != null) Modifier.clickable { inspect = true } else Modifier)
-                            .padding(vertical = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                            Picture(rememberPreview(file, 168), null, Modifier.size(56.dp))
+                        val preview = rememberPreview(file, 168)
+                        Row(Modifier.fillMaxWidth().then(if (preview != null) Modifier.clickable(onClickLabel = "Inspect ${file.name}") {
+                            inspect = file
+                        } else Modifier).padding(vertical = 12.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+                            Picture(preview, null, Modifier.size(56.dp))
                             FileLines(file, Modifier.weight(1f))
+                            if (preview != null) Icon(Icons.Outlined.ZoomIn, null, Modifier.size(20.dp), tint = quiet)
                         }
                     }
                 }
@@ -375,9 +423,12 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
 
 @Composable
 private fun FileLines(file: OutputFile, modifier: Modifier) = Column(modifier) {
-    Text(file.name, style = ExtraType.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(file.name, Modifier.weight(1f), style = ExtraType.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (file.exactSize) Text(dev.dheeraj.pocket.fit.displayBytes(file.size), style = ExtraType.support, color = quiet)
+    }
     Text(
-        listOf(file.detail, Sizes.format(file.size)).filter(String::isNotEmpty).joinToString(" · "),
+        if (file.exactSize) file.detail else listOf(file.detail, Sizes.format(file.size)).filter(String::isNotEmpty).joinToString(" · "),
         style = ExtraType.support, color = quiet,
     )
 }

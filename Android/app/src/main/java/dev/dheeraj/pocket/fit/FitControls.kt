@@ -90,8 +90,7 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, modifier:
 }
 
 @Composable
-private fun LimitChooser(session: FitSession, enabled: Boolean) {
-    val draft = session.draft
+internal fun LimitChooser(draft: FitDraft, enabled: Boolean, change: (FitDraft, Boolean) -> Unit) {
     val focus = LocalFocusManager.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale
@@ -102,13 +101,13 @@ private fun LimitChooser(session: FitSession, enabled: Boolean) {
                 listOf(false, true).forEach { mb ->
                     Choice(if (mb) "MB" else "KB", draft.mb == mb, enabled, Modifier.weight(1f)) {
                         focus.clearFocus()
-                        if (draft.mb != mb) session.update(draft.switchUnit(mb), immediate = true)
+                        if (draft.mb != mb) change(draft.switchUnit(mb), true)
                     }
                 }
             }
             val field: @Composable (Modifier) -> Unit = { modifier ->
                 NumericInput(draft.limit, "File limit", if (draft.mb) "MB" else "KB", draft.kb != null, enabled, modifier, label = small) {
-                    session.update(draft.copy(limit = it))
+                    change(draft.copy(limit = it), false)
                 }
             }
             if (small) {
@@ -126,7 +125,7 @@ private fun LimitChooser(session: FitSession, enabled: Boolean) {
                         limits.forEach { kb ->
                             Choice(if (draft.mb) (kb / 1000).toString() + " MB" else "$kb KB", draft.kb == kb, enabled, Modifier.weight(1f)) {
                                 focus.clearFocus()
-                                session.update(draft.copy(limit = (if (draft.mb) kb / 1000 else kb).toString()), immediate = true)
+                                change(draft.copy(limit = (if (draft.mb) kb / 1000 else kb).toString()), true)
                             }
                         }
                     }
@@ -141,10 +140,15 @@ private fun PixelControls(session: FitSession, enabled: Boolean) {
     val draft = session.draft
     val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
+    val touch = LocalHapticFeedback.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .toggleable(value = draft.exact, enabled = enabled, role = Role.Switch,
-                onValueChange = { focus.clearFocus(); session.usePixels(it) })
+                onValueChange = {
+                    focus.clearFocus()
+                    touch.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                    session.usePixels(it)
+                })
             .heightIn(min = 58.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -226,7 +230,7 @@ internal fun FitControls(session: FitSession) {
     val enabled = !session.loading && !session.writing
     val issue = session.draft.problem ?: session.problem
     Column(Modifier.fillMaxWidth()) {
-        LimitChooser(session, enabled)
+        LimitChooser(session.draft, enabled, session::update)
         Spacer(Modifier.height(18.dp))
         HorizontalDivider(color = colors.outlineVariant)
         Spacer(Modifier.height(8.dp))

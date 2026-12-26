@@ -35,12 +35,12 @@ class VideoRoundTripTest {
         return requireNotNull(resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, info))
     }
 
-    private fun withClip(test: suspend (VideoSource, Film, MutableList<File>) -> Unit) {
+    private fun withClip(asset: String = "colour-test.mp4", test: suspend (VideoSource, Film, MutableList<File>) -> Unit) {
         assumeTrue(Build.VERSION.SDK_INT >= 29)
         val uri = insertVideo()
         val files = mutableListOf<File>()
         try {
-            runner.context.assets.open("colour-test.mp4").use { original ->
+            runner.context.assets.open(asset).use { original ->
                 resolver.openOutputStream(uri)!!.use { original.copyTo(it) }
             }
             val input = VideoSource(context, uri)
@@ -48,8 +48,10 @@ class VideoRoundTripTest {
             assertEquals("video/avc", film.picture.mime)
             assertEquals("audio/mp4a-latm", film.sound?.mime)
             assertTrue(film.soundFits)
-            assertEquals(224, film.width)
-            assertEquals(128, film.height)
+            if (asset == "colour-test.mp4") {
+                assertEquals(224, film.width)
+                assertEquals(128, film.height)
+            }
             runBlocking { test(input, film, files) }
         } finally {
             files.forEach { it.delete() }
@@ -111,6 +113,44 @@ class VideoRoundTripTest {
             try { exporter.deliver(draft, source.uri, source) {} } catch (_: VideoProblem) { refused = true }
             assertTrue(refused)
             assertEquals(36, samples(source).size)
+        } finally { resolver.delete(uri, null, null) }
+    }
+
+    @Test fun portraitRotationAndFiveSecondKeyframesSurviveATrim() = withClip("portrait-test.mp4") { source, film, files ->
+        assertEquals(360, film.width)
+        assertEquals(640, film.height)
+        assertEquals(90, film.rotation)
+        FrameIndex(source, film).use { reader ->
+            assertArrayEquals(longArrayOf(0, 5_000_000), reader.wholeRun(24) {}!!.times)
+            assertNotNull(reader.windowAround(4_270_000L) {})
+        }
+        val edge = stripDecodeEdge(film.width, film.height, 75, 148)
+        val stills = Stills(source)
+        try {
+            val tile = requireNotNull(stills.near(3_500_000, edge, edge, exact = true))
+            assertTrue("${tile.width} x ${tile.height}", tile.width >= 75 && tile.height >= 147 && tile.height > tile.width)
+            tile.recycle()
+        } finally { stills.close() }
+        val frame = exporter.picture(source, 6_000_000)
+        files += frame.file
+        val photo = BitmapFactory.decodeFile(frame.file.path)
+        assertEquals(360, photo.width)
+        assertEquals(640, photo.height)
+        photo.recycle()
+        val draft = exporter.copy(source, film, VideoTool.Trim, 5_000_000, 8_000_000) {}
+        files += draft.file
+        val uri = insertVideo()
+        try {
+            exporter.deliver(draft, uri, source) {}
+            val copy = VideoSource(context, uri)
+            val output = copy.read(exporter::wrapper)
+            assertEquals(film.rotation, output.rotation)
+            assertEquals(film.width, output.width)
+            assertEquals(film.height, output.height)
+            val original = samples(source)
+            val clipped = samples(copy)
+            assertEquals(36, clipped.size)
+            for (i in clipped.indices) assertArrayEquals(original[60 + i], clipped[i])
         } finally { resolver.delete(uri, null, null) }
     }
 

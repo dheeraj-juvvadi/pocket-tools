@@ -49,6 +49,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -234,6 +236,7 @@ internal fun Setting(name: String, value: String? = null, content: @Composable C
 /** One choice from a few. Selection is neutral, because the accent is kept for the action. */
 @Composable
 internal fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
+    val touch = LocalHapticFeedback.current
     Row(
         modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(control).padding(4.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -243,7 +246,10 @@ internal fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect
             Box(
                 Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
                     .background(if (on) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f) else Color.Transparent)
-                    .selectable(on, role = Role.RadioButton) { onSelect(value) }
+                    .selectable(on, role = Role.RadioButton) {
+                        if (!on) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onSelect(value)
+                    }
                     .padding(horizontal = 4.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -260,6 +266,7 @@ internal fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect
 /** Common values as pills, wrapping when text is large. */
 @Composable
 internal fun <T> Presets(options: List<Pair<T, String>>, selected: T?, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
+    val touch = LocalHapticFeedback.current
     // One line that scrolls out to the screen edge. Wrapping would leave a single pill on a row of its own.
     Row(
         modifier.bleed(Gutter).horizontalScroll(rememberScrollState()).padding(horizontal = Gutter).selectableGroup(),
@@ -270,7 +277,10 @@ internal fun <T> Presets(options: List<Pair<T, String>>, selected: T?, onSelect:
             Box(
                 Modifier.heightIn(min = 48.dp).clip(CircleShape)
                     .background(if (on) MaterialTheme.colorScheme.onSurface else control)
-                    .selectable(on, role = Role.RadioButton) { onSelect(value) }
+                    .selectable(on, role = Role.RadioButton) {
+                        if (!on) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onSelect(value)
+                    }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -285,10 +295,14 @@ internal fun <T> Presets(options: List<Pair<T, String>>, selected: T?, onSelect:
 
 @Composable
 internal fun SwitchRow(name: String, detail: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val touch = LocalHapticFeedback.current
     Hairline()
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp)
-            .toggleable(checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 12.dp),
+            .toggleable(checked, role = Role.Switch, onValueChange = { next ->
+                touch.performHapticFeedback(if (next) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                onChange(next)
+            }).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

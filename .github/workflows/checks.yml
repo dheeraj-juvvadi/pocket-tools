@@ -103,7 +103,8 @@ jobs:
       - name: Require scanner, photo, video and document tests to have run
         run: |
           python3 scripts/ci/check-tests.py Android/app/build/outputs/androidTest-results/connected \
-            ScannerRoundTripTest PhotoFilesAndroidTest VideoRoundTripTest ExtraFilesAndroidTest
+            ScannerRoundTripTest PhotoFilesAndroidTest FitScreenAndroidTest FitRestoreTest \
+            VideoRoundTripTest VideoRestoreTest ExtraFilesAndroidTest
 
       - name: Upload device test reports
         if: ${{ !cancelled() }}

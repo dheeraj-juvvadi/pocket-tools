@@ -27,11 +27,13 @@ Requires Android 8.0 or newer. The two editions have separate package IDs and ca
 Share a link or files with Pocket, or open a file from the home screen. Tap a recent file to see compatible tools. Pin your favourites in All tools. The app follows the system appearance and has optional voices and touch feedback.
 
 - **Photo** offers curves, a colour mixer, straightening, cropping, a histogram, film and digital looks, undo and saved presets. The film looks are original interpretations for processed sRGB images. No third-party camera profiles are included.
-- **Fit to size** keeps the actual JPEG under a decimal byte limit. For example, a 50 KB upload accepts at most 49,999 bytes. Specify the exact pixel dimensions or let Pocket adjust the resolution. The file is saved as a new copy.
+- **Fit to size** saves a new copy under a decimal KB or MB limit. A 50 KB upload accepts at most 49,999 bytes. With one photo, crop to fill or fit the whole image inside exact pixel dimensions. With several, choose **Each photo** or **Together**. A combined 0.073 MB limit keeps all the files below 73,000 bytes in total. Inspect each result before saving to a folder. The single-photo JPEG tool supports up to 10 MB. For a batch, choose up to 100 photos and a limit up to 100 MB.
 - **Documents** includes scanning, OCR, page ordering, merging, splitting, handwritten signatures, image conversion, compression and password protection. To open a protected document, supply its password. Sign PDF draws a visible mark on a new copy and does not certify the document.
 - **Download** can preview a direct MP4 when its first frame is available in the bytes already read for format detection (Android 8.1 and newer). If Pocket detects an AAC track, you can save just the audio as M4A. This still transfers the source movie unless the site offers a separate audio stream.
-- **Video** includes keyframe-aligned trimming, audio extraction, muting and frame export. File support depends on the codecs in the source and on the device.
+- **Video** includes keyframe-aligned trimming, audio extraction, muting and frame export. The timeline uses the display density for its thumbnails. Portrait movies keep their orientation when trimmed. File support depends on the codecs in the source and on the device.
 - **Other tools** include screenshot actions, a colour picker, joining scrolling screenshots with adjustable overlaps, opaque redaction, batch image processing, metadata removal, and QR code creation and reading.
+
+When Android reclaims Pocket while a save picker is open, Fit to size and the file tools can recover prepared copies from private cache. If Android clears those files too, rerun the tool. Video editing restores the source and trim points, so keep the source available until the save finishes.
 
 ### Build and test
 
@@ -54,7 +56,7 @@ A Lite-only build can skip the extractor download. The release tasks produce uns
 ./gradlew :app:connectedFullDebugAndroidTest
 ```
 
-GitHub Actions uses standard public runners. The Android jobs test both editions, inspect their release packages and run the Lite instrumentation suite on API 35. The Mac job builds the app bundle, checks its local signature and tests with generated media. The device suite uses a three-second H.264 colour chart with silent audio. That clip stays in the test package. Test reports are temporary. APKs and signing keys are not published by these workflows.
+GitHub Actions uses standard public runners. The Android jobs test both editions, inspect their release packages and run the Lite instrumentation suite on API 35. The Mac job builds the app bundle, checks its local signature and tests with generated media. The device suite uses a three-second H.264 colour chart and a rotated nine-second clip with widely spaced keyframes. Both stay in the test package. Test reports are temporary. APKs and signing keys are not published by these workflows.
 
 ### Third-party components
 

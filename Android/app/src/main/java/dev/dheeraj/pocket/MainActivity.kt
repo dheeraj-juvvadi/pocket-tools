@@ -56,6 +56,7 @@ private data class Destination(
     val tool: String,
     val link: String? = null,
     val sources: List<String> = emptyList(),
+    val limitKB: Int? = null,
     val depth: Int = 0,
     val key: String = UUID.randomUUID().toString()
 ) : Serializable
@@ -232,7 +233,12 @@ private fun PocketContent(store: PocketStore, incoming: Destination?, consumed: 
                             "desk" -> FileDesk(uris, returnToPrevious, pick, { operation, files ->
                                 push(Destination(operation, sources = files.map(Uri::toString)))
                             }, { push(Destination("download", it)) })
-                            "fit" -> FitScreen(uris.firstOrNull(), returnToPrevious, save)
+                            "fit" -> if (uris.size > 1) {
+                                ExtraScreen(dev.dheeraj.pocket.extras.ExtraTools.PHOTO_COMPRESS,
+                                    returnToPrevious, save, uris, initialLimitKB = page.limitKB ?: 100)
+                            } else FitScreen(uris.firstOrNull(), returnToPrevious, save) { photos, kb ->
+                                replace(Destination("fit", limitKB = kb, sources = photos.map(Uri::toString)))
+                            }
                             "tools" -> ToolsScreen(store, returnToPrevious, open)
                             "settings" -> SettingsScreen(store, engine, returnToPrevious, open)
                             "library" -> Library(store, engine, records, returnToPrevious) { tool,uri -> go(tool,uri) }
