@@ -121,9 +121,12 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
 
       - name: Run Lite ${{ matrix.suite }} instrumentation
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
+        id: device
+        continue-on-error: true
+        uses: &device-runner reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with: &lite-device
           api-level: 35
+          force-avd-creation: true
           arch: x86_64
           target: google_apis
           ram-size: 3072M
@@ -133,9 +136,16 @@ jobs:
             -accel on -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -no-audio
             -no-boot-anim -camera-back none -no-metrics
           working-directory: Android
-          script: >-
-            ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest
-            -Pandroid.testInstrumentationRunnerArguments.${{ matrix.filter }}=dev.dheeraj.pocket.sync
+          script: bash ../scripts/ci/device-tests.sh ${{ matrix.filter }}
+
+      - name: Fail immediately unless the device disappeared before the first result
+        if: steps.device.outcome == 'failure'
+        run: bash scripts/ci/device-tests.sh check-retry
+
+      - name: Retry Lite ${{ matrix.suite }} on a fresh emulator
+        if: success() && steps.device.outcome == 'failure'
+        uses: *device-runner
+        with: *lite-device
 
       - name: Require the expected suites to have run
         env:
