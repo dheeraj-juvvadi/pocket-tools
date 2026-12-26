@@ -13,7 +13,7 @@ public struct MediaCollection: Hashable, Sendable {
 }
 
 public struct MediaItem: Identifiable, Hashable, Sendable {
-    public let id: String
+    public package(set) var id: String
     public let title: String
     public let source: String
     /// Retain the page and its playlist position. Direct stream URLs can expire.
@@ -25,6 +25,8 @@ public struct MediaItem: Identifiable, Hashable, Sendable {
 
     // Only used between inspection and resolution of a sparse direct-file result.
     var probeURL: URL?
+    /// An in-memory, direct HTTP source for a still when a site omits cover art.
+    package var previewMediaURL: URL?
     var sourceID: String?
 
     public init(id: String, title: String, source: String, url: URL, thumbnail: URL?,
@@ -52,12 +54,13 @@ public struct Quality: Identifiable, Hashable, Sendable {
     public let codec: String?
     public let bytes: Int64?
     public let estimated: Bool
+    public internal(set) var audioBitrate: Double?
 
     // Only an inspected format may become a command argument. UI labels are never selectors.
     var plan: FormatPlan?
 
     public init(id: String, kind: Kind, label: String, height: Int?, fps: Double?,
-                fileExtension: String, codec: String?, bytes: Int64?, estimated: Bool) {
+                fileExtension: String, codec: String?, bytes: Int64?, estimated: Bool, audioBitrate: Double? = nil) {
         self.id = id
         self.kind = kind
         self.label = label
@@ -67,6 +70,7 @@ public struct Quality: Identifiable, Hashable, Sendable {
         self.codec = codec
         self.bytes = bytes
         self.estimated = estimated
+        self.audioBitrate = audioBitrate
     }
 }
 

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Pocket Bar</string>
+    <key>CFBundleExecutable</key>
+    <string>PocketBar</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.dheeraj.pocket.bar</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Pocket Bar</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleIconFile</key>
+    <string>PocketBar</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>When you choose a browser tab, Pocket Bar reads its address to find available media.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Pocket Bar saves the videos and audio you choose in Downloads.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Pocket Bar saves media on your Desktop when you choose that folder.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Pocket Bar saves media in Documents when you choose that folder.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Pocket Bar saves media on an external drive when you choose that destination.</string>
+</dict>
+</plist>

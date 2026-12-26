@@ -147,6 +147,7 @@ fun ImageLab(textMode: Boolean, initial: Uri?, onBack: () -> Unit, onSaved: (Uri
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
             error = if (bitmap == null) "Couldn’t open this image. Pick another photo."
+            else if (dev.dheeraj.pocket.BuildConfig.FLAVOR == "full") "Couldn’t read the text. Try a sharper photo."
             else "Text recognition isn’t ready. For the first use, connect to the internet and try again."
         } finally { busy = false }
     }

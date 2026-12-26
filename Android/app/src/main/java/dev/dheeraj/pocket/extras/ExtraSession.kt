@@ -34,7 +34,7 @@ internal class ImportedFile(val file: File, val name: String) {
     val size: Long = file.length()
 }
 
-internal class OutputFile(val file: File, val name: String, val mime: String, val detail: String = "") {
+internal class OutputFile(val file: File, val name: String, val mime: String, val detail: String = "", val page: Int = 0) {
     val size: Long = file.length()
 }
 

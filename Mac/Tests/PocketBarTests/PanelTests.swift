@@ -54,7 +54,7 @@ struct PanelTests {
 
     @Test func supportsSharingTextAndRejectsInvalidLinks() {
         #expect(PanelModel.extractURL(from: "Watch this https://media.example/a?t=3 today") == "https://media.example/a?t=3")
-        #expect(PanelModel.extractURL(from: "file:///Users/shared/test.mp4") == nil)
+        #expect(PanelModel.extractURL(from: "file:///tmp/unsupported.mp4") == nil)
         #expect(PanelModel.extractURL(from: "https://user:pass@media.example/file") == nil)
         #expect(PanelModel.extractURL(from: "No link") == nil)
     }

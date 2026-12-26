@@ -104,6 +104,25 @@ public struct Downloader: Sendable {
         return try output.save(data, item: item, kind: quality.kind)
     }
 
+    /// When an explicitly selected direct video has no poster, decode a single
+    /// small frame in memory. Browsing a playlist never starts this process.
+    package func previewImage(for item: MediaItem) async throws -> Data {
+        guard let raw = item.previewMediaURL, item.thumbnail == nil,
+              let executable = tool("ffmpeg") else { throw EngineError.noMedia }
+        let url = try Self.validatedURL(raw.absoluteString)
+        var arguments = [
+            "-nostdin", "-loglevel", "error", "-rw_timeout", "3500000", "-protocol_whitelist", "http,https,tcp,tls",
+            "-analyzeduration", "1000000", "-probesize", "1048576", "-threads", "2", "-filter_threads", "1",
+            "-i", url.absoluteString
+        ]
+        if let duration = item.duration, duration > 1 { arguments += ["-ss", "0.25"] }
+        arguments += [
+            "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=832:576:force_original_aspect_ratio=decrease",
+            "-vcodec", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1"
+        ]
+        return try await Command(executable: executable, arguments: arguments, timeout: 6, limit: 2 * 1_024 * 1_024).run()
+    }
+
     private var baseArguments: [String] {
         var args = [
             "--ignore-config", "--no-plugin-dirs", "--no-remote-components", "--no-update", "--no-cache-dir",

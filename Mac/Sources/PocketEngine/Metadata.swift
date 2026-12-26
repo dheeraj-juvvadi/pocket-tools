@@ -89,6 +89,9 @@ struct MetadataDocument: Decodable {
             playlistIndex: index, qualities: choices
         )
         result.sourceID = id
+        if thumbnail == nil, let direct = formats.first(where: { $0.isDirect && $0.playable && $0.hasVideo }) {
+            result.previewMediaURL = direct.url
+        }
         if formats.count == 1, let only = formats.first, only.isDirect, only.playable,
            only.height == nil || duration == nil || only.size == nil {
             result.probeURL = only.url
@@ -155,7 +158,8 @@ struct ProbeDocument: Decodable {
             var choice = Quality(
                 id: audioChoice.id, kind: .audio, label: "Audio", height: nil, fps: nil,
                 fileExtension: audioChoice.fileExtension, codec: extract ? "AAC" : codec,
-                bytes: bytes, estimated: extract ? bytes != nil : exactSize == nil && first.estimated
+                bytes: bytes, estimated: extract ? bytes != nil : exactSize == nil && first.estimated,
+                audioBitrate: extract && codec != "AAC" ? nil : bitrate
             )
             choice.plan = FormatPlan(trackIDs: plan.trackIDs, sizes: [size], extractAudio: extract)
             choices.append(choice)
@@ -166,6 +170,7 @@ struct ProbeDocument: Decodable {
             duration: duration, playlistIndex: item.playlistIndex, qualities: choices
         )
         enriched.sourceID = item.sourceID
+        enriched.previewMediaURL = video == nil ? nil : item.previewMediaURL
         return enriched
     }
 }

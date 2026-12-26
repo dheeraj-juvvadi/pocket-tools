@@ -9,10 +9,11 @@ Use macOS 14 or newer with Xcode command-line tools, yt-dlp and FFmpeg installed
 ```sh
 brew install yt-dlp ffmpeg
 swift test --package-path Mac
-swift run --package-path Mac PocketBar
+./scripts/build-mac.sh
+open "dist/Pocket Bar.app"
 ```
 
-Click the menu bar download icon to paste a link. Option-click pastes immediately. Choose the clip and quality before saving. Right-click for the downloads folder, settings and quit.
+Click the menu bar download icon to paste or drop a link. You can also paste up to twelve full URLs together or choose a supported browser tab. Option-click pastes immediately. Choose the clip and quality before saving. Right-click for the downloads folder, settings and quit. The app follows the Mac appearance. Choose a completion sound in Settings to hear a small pop or one of the nine voices.
 
 Only save material you are allowed to keep. Pages requiring authentication, copy protection or preview-only access may be unavailable. Tests use generated local media. Internet examples are opt-in.
 
@@ -21,15 +22,15 @@ Only save material you are allowed to keep. Pages requiring authentication, copy
 Requires Android 8.0 or newer. The two editions have separate package IDs and can coexist on one device.
 
 - **Lite** uses the platform codecs, native HTTP downloads, embedded video discovery and supported HLS and DASH playlists.
-- **Full** runs on ARM64. It adds a pinned yt-dlp site extractor and optional on-device Gemini Nano suggestions on supported devices. Text recognition and the document camera use Google Play services when available. The app can also import photos and let you correct page corners yourself.
+- **Full** runs on ARM64. It adds a pinned yt-dlp site extractor and optional on-device Gemini Nano suggestions on supported devices. Full includes a Latin-script text recognition model for offline use. Lite downloads that model through Google Play services. Both editions can use the document camera provided by Google Play services. The app can also import photos and let you correct page corners yourself.
 
 Share a link or files with Pocket, or open a file from the home screen. Tap a recent file to see compatible tools. Pin your favourites in All tools. The app follows the system appearance and has optional voices and touch feedback.
 
 - **Photo** offers curves, a colour mixer, straightening, cropping, a histogram, film and digital looks, undo and saved presets. The film looks are original interpretations for processed sRGB images. No third-party camera profiles are included.
 - **Fit to size** keeps the actual JPEG under a decimal byte limit. For example, a 50 KB upload accepts at most 49,999 bytes. Specify the exact pixel dimensions or let Pocket adjust the resolution. The file is saved as a new copy.
-- **Documents** includes scanning, OCR, page ordering, merging, splitting, image conversion, compression and password protection. To open a protected document, supply its password.
+- **Documents** includes scanning, OCR, page ordering, merging, splitting, handwritten signatures, image conversion, compression and password protection. To open a protected document, supply its password. Sign PDF draws a visible mark on a new copy and does not certify the document.
 - **Video** includes keyframe-aligned trimming, audio extraction, muting and frame export. File support depends on the codecs in the source and on the device.
-- **Other tools** include screenshot actions, a colour picker, batch image processing, metadata removal, and QR code creation and reading.
+- **Other tools** include screenshot actions, a colour picker, joining scrolling screenshots with adjustable overlaps, opaque redaction, batch image processing, metadata removal, and QR code creation and reading.
 
 ### Build and test
 
@@ -52,7 +53,7 @@ A Lite-only build can skip the extractor download. The release tasks produce uns
 ./gradlew :app:connectedFullDebugAndroidTest
 ```
 
-GitHub Actions uses standard public runners. The Android jobs test both editions, inspect their release packages and run the Lite instrumentation suite on API 35. The Mac job builds and tests against generated local media. Test reports are temporary. APKs and signing keys are not published by these workflows.
+GitHub Actions uses standard public runners. The Android jobs test both editions, inspect their release packages and run the Lite instrumentation suite on API 35. The Mac job builds the app bundle, checks its local signature and tests with generated media. The device suite uses a three-second H.264 colour chart with silent audio. That clip stays in the test package. Test reports are temporary. APKs and signing keys are not published by these workflows.
 
 ### Third-party components
 

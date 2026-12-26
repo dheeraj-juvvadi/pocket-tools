@@ -183,7 +183,7 @@ internal object PhotoEngine {
     }
 
     /** Opens a photo upright and in sRGB. [shape] receives the displayed size and returns the size wanted. */
-    private fun decode(file: File, budget: Long, shape: (Size) -> Size): Bitmap = try {
+    internal fun decode(file: File, budget: Long, shape: (Size) -> Size): Bitmap = try {
         if (Build.VERSION.SDK_INT >= 28) decodeModern(file, budget, shape) else decodeLegacy(file, budget, shape)
     } catch (failure: IOException) {
         throw unreadable(failure)

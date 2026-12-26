@@ -116,7 +116,10 @@ class MainActivity : ComponentActivity() {
         val items = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
             IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         } else listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
-        val sources = items.asSequence().filter { it.scheme == "content" && it.authority?.startsWith(packageName + ".") != true }
+        val sources = items.asSequence().filter { uri ->
+            val authority = uri.authority?.substringAfterLast('@')
+            uri.scheme == "content" && !authority.isNullOrBlank() && !authority.startsWith(packageName + ".")
+        }
             .map { it.toString() }.filter { it.length <= 4096 }.take(100).toList()
         if (sources.isEmpty()) return null
         return when {

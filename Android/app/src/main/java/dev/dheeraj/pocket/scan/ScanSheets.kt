@@ -171,7 +171,8 @@ internal fun ExportSheet(
         Spacer(Modifier.height(14.dp))
         Preference("Compact file", "Limit the long edge to 1,400 px", compact) { compact = it }
         Preference(
-            "Searchable text", "Latin script · First use may need internet", searchable
+            "Searchable text", if (dev.dheeraj.pocket.BuildConfig.FLAVOR == "full") "Latin script · Works offline"
+                else "Latin script · First use may need internet", searchable
         ) { searchable = it }
         Spacer(Modifier.height(20.dp))
         val count = if (pages.size == 1) "1 page" else "${pages.size} pages"

@@ -59,6 +59,50 @@ class PdfOpsTest {
 
     private fun PdfFile.texts() = pages.indices.map { pageText(it) }
 
+    @Test fun addingInkPreservesTextWidgetsPageRotationAndLinks() {
+        val src = sample("Doc", 3, field = "Reference")
+        val target = folder.newFile()
+        val pen = Handwriting.normalize(listOf(listOf(InkPoint(3f,5f), InkPoint(25f,19f), InkPoint(66f,1f))))!!
+        val mark = InkMark(pen, Region(.32f, .55f, .70f, .78f), InkColour.Blue)
+        PdfFile(src).use { original -> PdfOps.sign(original, 0, mark, target, quiet) }
+        PdfFile(target).use { pdf ->
+            assertEquals(3, pdf.pages.size)
+            val form = pdf.resolve(pdf.catalog["AcroForm"]) as PdfDict
+            val fields = (pdf.resolve(form["Fields"]) as PdfArray).items
+            val markedPage = pdf.pages[0]
+            val annotations = (pdf.resolve(markedPage.dict["Annots"]) as PdfArray).items
+            assertTrue(fields.single() in annotations)
+            assertEquals("last", ((pdf.resolve(annotations[0]) as PdfDict)["Dest"] as PdfName).value)
+            val contents = (pdf.resolve(markedPage.dict["Contents"]) as PdfArray).items
+                .map { pdf.decode(pdf.resolve(it) as PdfStream, 10000).toString(Charsets.US_ASCII) }
+            assertEquals(3, contents.size)
+            assertTrue(contents[1].contains("(Doc page 1)"))
+            assertTrue(contents[2].contains(" RG"))
+            assertTrue(contents[2].contains(" m"))
+            assertEquals(90, markedPage.rotation)
+            assertEquals("Doc page 3", pdf.pageText(2))
+        }
+        // A second signature is appended to an existing array of content streams.
+        val twice = folder.newFile()
+        PdfFile(target).use { pdf -> PdfOps.sign(pdf, 0, mark, twice, quiet) }
+        PdfFile(twice).use { pdf ->
+            assertEquals(5, (pdf.resolve(pdf.pages[0].dict["Contents"]) as PdfArray).items.size)
+        }
+    }
+
+    @Test fun inkPlacementAccountsForAllRotationsAndOffsetCropOrigins() {
+        val expected = listOf(85.0 to 300.0, 100.0 to 120.0, 235.0 to 140.0, 220.0 to 320.0)
+        for ((turn, result) in expected.withIndex()) {
+            val space = PageSpace(10.0,20.0,300.0,400.0,turn * 90)
+            assertEquals(result, space.xy(.25,.3))
+        }
+        assertEquals(null, Handwriting.normalize(emptyList()))
+        assertEquals(null, Handwriting.normalize(listOf(listOf(InkPoint(0f,1f)))))
+        val script = Handwriting.normalize(listOf(listOf(InkPoint(0f,10f), InkPoint(80f,40f))))!!
+        val mark = InkMark(script, Region(.15f, .35f, .65f, .55f), InkColour.Black).scale(.7f,.48f)
+        assertEquals(script.aspect, mark.box.width * .7f / mark.box.height, .0001f)
+    }
+
     @Test fun mergeKeepsOrderTextAndPageAttributes() {
         val a = sample("A", 2)
         val b = sample("B", 3)

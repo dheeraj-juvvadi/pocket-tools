@@ -77,7 +77,7 @@ struct Transfer: Identifiable {
     }
 
     let id = UUID()
-    let item: MediaItem
+    var item: MediaItem
     let request: FormatRequest
     let folder: URL
     var phase: Phase = .queued
@@ -111,7 +111,7 @@ final class TransferQueue {
         for item in items {
             guard !jobs.contains(where: {
                 $0.phase.pending && $0.item.url == item.url && $0.item.playlistIndex == item.playlistIndex
-                    && $0.item.id == item.id && $0.request == request && $0.folder == folder
+                    && $0.request == request && $0.folder == folder
             }) else { continue }
             jobs.append(Transfer(item: item, request: request, folder: folder))
             added += 1
@@ -177,7 +177,7 @@ final class TransferQueue {
                 let item = try await engine.resolve(job.item)
                 try Task.checkCancellation()
                 let format = try job.request.choose(from: item.qualities)
-                self.change(job.id) { $0.selected = format }
+                self.change(job.id) { $0.item = item; $0.selected = format }
                 let output = try await engine.download(item, quality: format, to: job.folder) { [weak self] progress in
                     guard let self, !Task.isCancelled else { return }
                     self.change(job.id) { job in

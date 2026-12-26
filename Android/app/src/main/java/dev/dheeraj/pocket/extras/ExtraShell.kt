@@ -14,6 +14,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,6 +113,7 @@ fun ExtraScreen(tool: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit
 
     when (tool) {
         ExtraTools.PDF_MERGE -> MergeScreen(entry, session, delivery, onBack)
+        ExtraTools.PDF_SIGN -> SignatureScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_SPLIT -> SplitScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_ORGANIZE -> OrganizeScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_COMPRESS -> CompressPdfScreen(entry, session, delivery, onBack)
@@ -116,6 +121,8 @@ fun ExtraScreen(tool: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit
         ExtraTools.IMAGES_TO_PDF -> ImagesToPdfScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_PASSWORD -> PdfPasswordScreen(entry, session, delivery, onBack)
         ExtraTools.PHOTO_COMPRESS -> ShrinkPhotosScreen(entry, session, delivery, onBack)
+        ExtraTools.STITCH -> StitchScreen(entry, session, delivery, onBack)
+        ExtraTools.REDACT -> RedactScreen(entry, session, delivery, onBack)
         ExtraTools.PHOTO_CLEAN -> CleanPhotosScreen(entry, session, delivery, onBack)
         ExtraTools.QR_CREATE -> CreateCodeScreen(entry, session, delivery, onBack, link)
         ExtraTools.QR_READ -> ReadCodeScreen(entry, session, onBack)
@@ -297,6 +304,22 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
     ) {
         val single = output.files.singleOrNull()
         val picture = if (single != null) rememberPreview(single, 1080) else null
+        var inspect by remember(single) { mutableStateOf(false) }
+        if (single != null && picture != null && inspect) {
+            Dialog({ inspect = false }, DialogProperties(usePlatformDefaultWidth = false)) {
+                val proof = rememberPreview(single, if (single.mime == "application/pdf") 1600 else 5400) ?: picture
+                androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().padding(12.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Pinch to zoom", Modifier.weight(1f), color = quiet, style = ExtraType.support)
+                            TextButton({ inspect = false }) { Text("Done") }
+                        }
+                        MarkupSurface(proof, "Inspect output", Modifier.weight(1f).fillMaxWidth(),
+                            start = { _, _ -> null }, readOnly = true) { }
+                    }
+                }
+            }
+        }
         val summary = @Composable {
             Column(Modifier.fillMaxWidth()) {
                 Spacer(Modifier.height(12.dp))
@@ -318,15 +341,18 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (single != null && picture != null && maxHeight > 480.dp) {
+            if (single != null && picture != null && maxHeight > 402.dp && !largeText) {
                 // One file gets the space, so people can check it before saving.
                 Column(Modifier.fillMaxSize().padding(horizontal = Gutter)) {
                     summary()
-                    Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().clip(TileShape).background(MaterialTheme.colorScheme.surfaceContainer)
+                        .clickable(onClickLabel = "Inspect output") { inspect = true }, contentAlignment = Alignment.Center) {
                         Image(
                             picture.asImageBitmap(), "First look at the new file",
-                            Modifier.aspectRatio(picture.width / picture.height.toFloat()).clip(RoundedCornerShape(12.dp)),
+                            Modifier.fillMaxSize().padding(6.dp), contentScale = ContentScale.Fit,
                         )
+                        Icon(Icons.Outlined.ZoomIn, "Zoom in", Modifier.align(Alignment.BottomEnd).padding(9.dp)
+                            .background(MaterialTheme.colorScheme.surface, androidx.compose.foundation.shape.CircleShape).padding(8.dp))
                     }
                     FileLines(single, Modifier.padding(top = 16.dp))
                 }
@@ -335,7 +361,8 @@ private fun ResultScreen(entry: ExtraTool, session: ExtraSession, work: Work.Fin
                     item { summary() }
                     items(output.files) { file ->
                         Hairline()
-                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().then(if (single != null && picture != null) Modifier.clickable { inspect = true } else Modifier)
+                            .padding(vertical = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
                             Picture(rememberPreview(file, 168), null, Modifier.size(56.dp))
                             FileLines(file, Modifier.weight(1f))
                         }
@@ -370,7 +397,7 @@ private fun rememberPreview(file: OutputFile, edge: Int): Bitmap? {
     val picture by produceState<Bitmap?>(null, file) {
         value = withContext(Dispatchers.IO) {
             when (file.mime) {
-                "application/pdf" -> PagePreviews(file.file).use { it.page(0, edge) }
+                "application/pdf" -> PagePreviews(file.file).use { it.page(file.page, edge) }
                 "image/svg+xml" -> null
                 else -> PhotoEngine.preview(file.file, edge)
             }

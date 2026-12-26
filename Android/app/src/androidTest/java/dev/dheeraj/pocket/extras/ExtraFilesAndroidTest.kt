@@ -37,6 +37,68 @@ class ExtraFilesAndroidTest {
 
     @After fun clear() { folder.deleteRecursively() }
 
+    @Test fun redactionIsAnOpaqueLosslessBitmapWithoutSourceMetadata() {
+        val source = File(folder,"source.png")
+        val target = File(folder,"covered.png")
+        val image = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.MAGENTA)
+        source.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        source.appendBytes("private data".toByteArray())
+        val output = ScreenshotCopies.redact(source,
+            listOf(Cover(Region(.123f, .156f, .369f, .456f)), Cover(Region(.5f, 0f, 1f, .5f), true)),
+            target) {}
+        assertEquals("image/png", output.mime)
+        assertTrue(!output.file.readBytes().toString(Charsets.ISO_8859_1).contains("private data"))
+        val decoded = android.graphics.BitmapFactory.decodeFile(output.file.path)
+        assertEquals(400, decoded.width)
+        for (row in 31 until 92) for (col in 49 until 148) assertEquals(Color.BLACK, decoded.getPixel(col, row))
+        assertEquals(Color.WHITE, decoded.getPixel(300, 20))
+        assertEquals(Color.MAGENTA, decoded.getPixel(24, 24))
+        assertEquals(Color.MAGENTA, image.getPixel(122, 83))
+    }
+
+    @Test fun overlapsAreFoundInRealPngFilesAndTheJoinIsPixelExact() {
+        val w = 240
+        val h = 1460
+        val original = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        val random = Random(38)
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            for (i in row.indices) row[i] = Color.rgb(random.nextInt(255), random.nextInt(255), random.nextInt(255))
+            original.setPixels(row, 0, w, 0, y, w, 1)
+        }
+        val files = listOf(0, 505, 780).map { y ->
+            val f = File(folder, "piece" + y + ".png")
+            val piece = Bitmap.createBitmap(original, 0, y, w, 680)
+            f.outputStream().use { assertTrue(piece.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            PhotoSource(ImportedFile(f, f.name), android.util.Size(w, 680), emptyList())
+        }
+        val joined = ScreenshotJoin.open(files) {}
+        assertEquals(h, joined.initial.height)
+        assertEquals(listOf(175,405), joined.initial.seams.map { it.total })
+        val saved = ScreenshotJoin.save(joined.images, joined.initial, File(folder, "conversation.png")) {}
+        val proof = android.graphics.BitmapFactory.decodeFile(saved.file.path)
+        assertTrue(original.sameAs(proof))
+    }
+
+    @Test fun renderedSignatureIsWhereAFingerPutItOnEveryPageRotation() {
+        val source = colours("sheet.pdf", Color.WHITE, Color.GREEN)
+        val line = Handwriting(listOf(listOf(InkPoint(.05f, .5f), InkPoint(.95f, .5f))), 3f)
+        val mark = InkMark(line, Region(.20f, .58f, .66f, .78f), InkColour.Black, .055f)
+        for (turn in 0..270 step 90) {
+            val rotated = File(folder, "turn" + turn + ".pdf")
+            PdfFile(source).use { PdfOps.select(it,listOf(PagePick(0,turn), PagePick(1)), rotated,true,quiet) }
+            val target = File(folder, "test" + turn + ".pdf")
+            PdfFile(rotated).use { PdfOps.sign(it, 0, mark, target, quiet) }
+            val rendered = drawn(target,0)
+            val x = (rendered.width * mark.box.midX).toInt()
+            val y = (rendered.height * mark.box.midY).toInt()
+            assertTrue("Mark on rotated page " + turn, Color.red(rendered.getPixel(x,y)) < 80)
+            assertEquals(Color.WHITE, rendered.middle())
+            assertEquals(Color.GREEN, drawn(target,1).middle())
+        }
+    }
+
     @Test fun mergedAndTurnedPagesDraw() {
         val merged = File(folder, "merged.pdf")
         PdfFile(colours("a.pdf", Color.RED, Color.GREEN)).use { a ->

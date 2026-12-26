@@ -100,10 +100,10 @@ jobs:
           working-directory: Android
           script: ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest
 
-      - name: Require scanner and photo tests to have run
+      - name: Require scanner, photo, video and document tests to have run
         run: |
           python3 scripts/ci/check-tests.py Android/app/build/outputs/androidTest-results/connected \
-            ScannerRoundTripTest PhotoFilesAndroidTest
+            ScannerRoundTripTest PhotoFilesAndroidTest VideoRoundTripTest ExtraFilesAndroidTest
 
       - name: Upload device test reports
         if: ${{ !cancelled() }}

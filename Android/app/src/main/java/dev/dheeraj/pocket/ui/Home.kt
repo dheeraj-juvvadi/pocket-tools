@@ -118,7 +118,7 @@ fun Home(
                         }
                     }
                 }
-                if (wide) HomeExtras(store, quick, open)
+                if (wide || store.pinned.size > quick.size) HomeExtras(store, quick, open, wide)
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -147,9 +147,9 @@ private fun HomeButton(title: String, symbol: androidx.compose.ui.graphics.vecto
 }
 
 @Composable
-private fun HomeExtras(store: PocketStore, quick: List<PocketTool>, open: (String) -> Unit) {
-    val visible = (store.pinned + listOf("text", "qr-create", "pdf-merge", "video-trim")).distinct()
-        .mapNotNull(ToolCatalog::find).filter { it !in quick }.take(4)
+private fun HomeExtras(store: PocketStore, quick: List<PocketTool>, open: (String) -> Unit, wide: Boolean) {
+    val defaults = if (wide) listOf("text", "qr-create", "pdf-merge", "video-trim") else emptyList()
+    val visible = (store.pinned + defaults).distinct().mapNotNull(ToolCatalog::find).filter { it !in quick }
     if (visible.isNotEmpty()) {
         Text("More tools", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
         visible.forEach { tool -> ActionLine(tool.title, tool.icon) { open(tool.id) } }

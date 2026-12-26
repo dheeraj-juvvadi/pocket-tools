@@ -264,7 +264,7 @@ internal class ScannerModel(application: Application, private val state: SavedSt
     private companion object {
         fun defaultOptions(): PdfOptions {
             val date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd MMM yyyy HH.mm"))
-            return PdfOptions("Scan $date.pdf")
+            return PdfOptions("Scan $date.pdf", searchable = dev.dheeraj.pocket.BuildConfig.FLAVOR == "full")
         }
 
         fun cleanFilename(raw: String): String {

@@ -1,8 +1,11 @@
 package dev.dheeraj.pocket.extras
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CallMerge
-import androidx.compose.material.icons.outlined.CallSplit
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.automirrored.outlined.CallMerge
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
@@ -36,14 +39,19 @@ object ExtraTools {
     const val IMAGES_TO_PDF = "images-to-pdf"
     const val PDF_PASSWORD = "pdf-password"
     const val PHOTO_COMPRESS = "photo-compress"
+    const val PDF_SIGN = "pdf-sign"
+    const val STITCH = "stitch"
+    const val REDACT = "redact"
     const val PHOTO_CLEAN = "photo-clean"
     const val QR_CREATE = "qr-create"
     const val QR_READ = "qr-read"
 
     val all: List<ExtraTool> = listOf(
-        ExtraTool(PDF_MERGE, "Merge PDFs", "Join files in any order", Icons.Outlined.CallMerge, ExtraGroup.Pdf,
+        ExtraTool(PDF_MERGE, "Merge PDFs", "Join files in any order", Icons.AutoMirrored.Outlined.CallMerge, ExtraGroup.Pdf,
             listOf("combine", "join", "append")),
-        ExtraTool(PDF_SPLIT, "Split PDF", "Take out the pages you need", Icons.Outlined.CallSplit, ExtraGroup.Pdf,
+        ExtraTool(PDF_SIGN, "Sign PDF", "Draw and place your signature", Icons.Outlined.Draw, ExtraGroup.Pdf,
+            listOf("signature", "form", "ink", "pen", "handwrite")),
+        ExtraTool(PDF_SPLIT, "Split PDF", "Take out the pages you need", Icons.AutoMirrored.Outlined.CallSplit, ExtraGroup.Pdf,
             listOf("extract", "pages", "separate", "range")),
         ExtraTool(PDF_ORGANIZE, "Organise pages", "Reorder, rotate and remove", Icons.Outlined.GridView, ExtraGroup.Pdf,
             listOf("organize", "rotate", "delete", "sort", "move")),
@@ -57,6 +65,10 @@ object ExtraTools {
             listOf("lock", "unlock", "protect", "encrypt", "security")),
         ExtraTool(PHOTO_COMPRESS, "Shrink photos", "Set a size, shape or format", Icons.Outlined.PhotoSizeSelectLarge,
             ExtraGroup.Photo, listOf("compress", "resize", "convert", "kb", "jpg", "png", "webp", "heic", "crop")),
+        ExtraTool(STITCH, "Join screenshots", "Stitch a scrolling page or chat", Icons.Outlined.ViewAgenda,
+            ExtraGroup.Photo, listOf("combine", "scrollshot", "merge", "overlap", "long", "stitch", "pictures")),
+        ExtraTool(REDACT, "Hide details", "Cover private parts of a screenshot", Icons.Outlined.VisibilityOff,
+            ExtraGroup.Photo, listOf("redact", "mask", "blur", "censor", "privacy", "phone", "document", "text")),
         ExtraTool(PHOTO_CLEAN, "Remove photo details", "Strip location, camera and date", Icons.Outlined.LocationOff,
             ExtraGroup.Photo, listOf("exif", "metadata", "privacy", "gps", "location")),
         ExtraTool(QR_CREATE, "Create QR code", "Link, Wi-Fi, contact or UPI", Icons.Outlined.QrCode2, ExtraGroup.Qr,

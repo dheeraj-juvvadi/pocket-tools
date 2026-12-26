@@ -27,6 +27,11 @@ def check_apk(edition: str, build: str, extractor: bytes) -> None:
             apk.read(entry) == extractor for entry in apk.infolist()
             if entry.file_size == len(extractor)
         )
+        bundled_reader = any(name.startswith("assets/mlkit-google-ocr-models/") for name in apk.namelist())
+        if bundled_reader != (edition == "full"):
+            raise SystemExit(f"Wrong text recognition configuration in {edition}")
+        if "assets/colour-test.mp4" in apk.namelist():
+            raise SystemExit("Test media must stay out of the app")
         if edition == "full":
             if abis != {"arm64-v8a"}:
                 raise SystemExit(f"Expected only arm64-v8a in Full, found {sorted(abis)}")
@@ -37,7 +42,7 @@ def check_apk(edition: str, build: str, extractor: bytes) -> None:
                 raise SystemExit("Lite unexpectedly contains the Full media runtime")
             if abis and not {"arm64-v8a", "x86_64"} <= abis:
                 raise SystemExit(f"Lite does not support both arm64-v8a and x86_64: {sorted(abis)}")
-    print(f"{apks[0].name}: {', '.join(sorted(abis)) or 'no native libraries'}")
+    print(f"{apks[0].name}: {apks[0].stat().st_size / 1_048_576:.2f} MiB, {', '.join(sorted(abis)) or 'no native libraries'}")
 
 
 if __name__ == "__main__":

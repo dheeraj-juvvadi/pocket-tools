@@ -219,14 +219,18 @@ internal class ScanStorage(private val context: Context, private val session: St
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            throw ScanFailure("Text recognition isn’t ready. Connect to the internet for the first use, or save without searchable text.")
+            throw ScanFailure(if (dev.dheeraj.pocket.BuildConfig.FLAVOR == "full")
+                "Couldn’t recognise this page. Try again or save without searchable text."
+            else "Text recognition isn’t ready. Connect to the internet for the first use, or save without searchable text.")
         }
     }
 
     private fun reader(): TextRecognizer = try {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     } catch (_: Exception) {
-        throw ScanFailure("Text recognition needs Google Play services. You can still save an image PDF.")
+        throw ScanFailure(if (dev.dheeraj.pocket.BuildConfig.FLAVOR == "full")
+            "Couldn’t open the text reader. You can still save an image PDF."
+        else "Text recognition needs Google Play services. You can still save an image PDF.")
     }
 
     suspend fun read(page: ScanPage): String = withContext(Dispatchers.IO) {

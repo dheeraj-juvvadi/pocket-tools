@@ -72,7 +72,7 @@ internal class PhotoSource(imported: ImportedFile, val dimensions: Size, val det
     override fun close() { file.delete() }
 }
 
-private suspend fun ExtraSession.importPhotos(
+internal suspend fun ExtraSession.importPhotos(
     uris: List<Uri>, ticker: Ticker, readDetails: Boolean, into: MutableList<PhotoSource>,
 ) {
     val skipped = ArrayList<String>()

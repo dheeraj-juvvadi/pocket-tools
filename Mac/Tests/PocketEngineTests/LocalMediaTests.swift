@@ -54,6 +54,8 @@ struct LocalMediaTests {
         #expect(silent.qualities.count == 1)
         #expect(silent.qualities.first?.kind == .video)
         #expect(silent.qualities.first?.height == 180)
+        let still = try await engine.previewImage(for: silent)
+        #expect(still.starts(with: [0xff, 0xd8]))
 
         let manifest = try await engine.inspect(server.url("clips.mpd"))
         let split = try #require(manifest.items.first)

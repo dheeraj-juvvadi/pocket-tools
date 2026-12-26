@@ -220,7 +220,8 @@ struct QualityBuilder {
         var choice = Quality(
             id: "audio/" + audio.id, kind: .audio, label: "Audio", height: nil, fps: nil,
             fileExtension: extract ? "m4a" : audio.ext, codec: extract ? "AAC" : codec, bytes: bytes,
-            estimated: bytes != nil && (extract || audio.size == nil)
+            estimated: bytes != nil && (extract || audio.size == nil),
+            audioBitrate: extract && codec != "AAC" ? nil : (audio.audioRate ?? (extract ? nil : audio.bandwidth))
         )
         choice.plan = FormatPlan(trackIDs: [audio.id], sizes: [sourceBytes], extractAudio: extract)
         return choice

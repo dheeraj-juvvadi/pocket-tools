@@ -69,7 +69,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.exifinterface:exifinterface:1.4.1")
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+    // Lite shares the Play services model. Full can extract text immediately on a fresh, offline phone.
+    "liteImplementation"("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+    "fullImplementation"("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.zxing:core:3.5.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     "fullImplementation"("io.github.junkfood02.youtubedl-android:library:0.18.1")

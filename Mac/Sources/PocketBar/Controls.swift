@@ -1,38 +1,55 @@
 import AppKit
-import ImageIO
 import SwiftUI
 import PocketEngine
+
+extension Color {
+    init(pocket hex: Int) {
+        self.init(.sRGB, red: Double((hex >> 16) & 255) / 255,
+                  green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
+    }
+}
 
 struct Palette {
     let dark: Bool
     init(_ scheme: ColorScheme) { dark = scheme == .dark }
-    var paper: Color { dark ? Color(white: 0.074) : Color(white: 0.977) }
-    var key: Color { dark ? Color(white: 0.144) : Color(white: 0.915) }
-    var ink: Color { dark ? Color(white: 0.974) : Color(white: 0.09) }
-    var muted: Color { dark ? Color(white: 0.665) : Color(white: 0.37) }
-    var hairline: Color { ink.opacity(0.105) }
-    var orange: Color { Color(red: 1, green: 0.47, blue: 0.23) }
-    var active: Color { dark ? orange : Color(red: 0.72, green: 0.238, blue: 0.034) }
+    var paper: Color { Color(pocket: dark ? 0x101011 : 0xFAFAF9) }
+    var key: Color { Color(pocket: dark ? 0x222224 : 0xEBEFF4) }
+    var selected: Color { Color(pocket: dark ? 0x37373A : 0xFFFFFF) }
+    var ink: Color { Color(pocket: dark ? 0xF6F6F9 : 0x16243B) }
+    var muted: Color { Color(pocket: dark ? 0xB6B6BA : 0x536277) }
+    var hairline: Color { ink.opacity(dark ? 0.105 : 0.13) }
+    var active: Color { Color(pocket: dark ? 0xFF8846 : 0x145EDC) }
+    var primary: Color { Color(pocket: dark ? 0xFF8846 : 0x145EDC) }
+    var onPrimary: Color { Color(pocket: dark ? 0x221406 : 0xFFFFFF) }
 }
 
 struct KeyStyle: ButtonStyle {
     var primary = false
-    var height: CGFloat = 38
+    var height: CGFloat = 36
+    var radius: CGFloat = 11
+    var padding: CGFloat = 13
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @State private var hover = false
+
     func makeBody(configuration: Configuration) -> some View {
-        let palette = Palette(scheme)
+        let p = Palette(scheme)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 13, weight: primary ? .semibold : .medium))
             .lineLimit(1)
-            .foregroundStyle(primary ? Color.black.opacity(0.93) : palette.ink)
-            .padding(.horizontal, 13)
+            .foregroundStyle(primary ? p.onPrimary : p.ink)
+            .padding(.horizontal, padding)
             .frame(height: height)
-            .background(primary ? palette.orange : palette.key, in: RoundedRectangle(cornerRadius: 12))
-            .brightness(configuration.isPressed ? -0.08 : 0)
-            .scaleEffect(configuration.isPressed && !reducedMotion ? 0.978 : 1)
-            .opacity(enabled ? 1 : 0.48)
+            .background(primary ? p.primary : p.key, in: shape)
+            .overlay(shape.strokeBorder(p.ink.opacity(primary ? 0 : 0.06), lineWidth: 0.8))
+            .contentShape(shape)
+            .brightness(configuration.isPressed ? -0.08 : hover && enabled ? (p.dark ? 0.06 : -0.045) : 0)
+            .scaleEffect(configuration.isPressed && !reducedMotion ? 0.975 : 1)
+            .opacity(enabled ? 1 : 0.46)
+            .animation(reducedMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
+            .onHover { hover = $0 }
     }
 }
 
@@ -42,19 +59,21 @@ struct IconKey: View {
     let action: () -> Void
     @State private var hover = false
     @Environment(\.colorScheme) private var scheme
+
     init(_ symbol: String, _ help: String, action: @escaping () -> Void) {
         self.symbol = symbol
         self.help = help
         self.action = action
     }
     var body: some View {
+        let p = Palette(scheme)
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(hover ? Palette(scheme).ink : Palette(scheme).muted)
+                .foregroundStyle(hover ? p.ink : p.muted)
                 .frame(width: 30, height: 30)
-                .background(Palette(scheme).ink.opacity(hover ? 0.08 : 0), in: Circle())
-                .contentShape(Rectangle())
+                .background(p.ink.opacity(hover ? 0.08 : 0), in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
@@ -63,152 +82,60 @@ struct IconKey: View {
     }
 }
 
-struct QualityRuler: View {
-    let choices: [Quality]
-    let selected: Int
-    let choose: (Int) -> Void
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @FocusState private var focused: Bool
-    @State private var scrolling = false
-
+/// Matches the status item and the fine curved scale on the app icon.
+struct PocketGlyph: View {
     var body: some View {
-        let palette = Palette(scheme)
-        GeometryReader { geometry in
-            let inset: CGFloat = 19
-            let width = max(1, geometry.size.width - 2 * inset)
-            let intervals = max(1, choices.count - 1)
-            let x = inset + width * CGFloat(selected) / CGFloat(intervals)
-            let sections = max(1, min(10, Int(width / (6 * CGFloat(intervals)))))
-            let count = intervals * sections
-            ZStack(alignment: .topLeading) {
-                Canvas { context, _ in
-                    for index in 0...count {
-                        let major = index.isMultiple(of: sections)
-                        let height: CGFloat = major ? 19 : 8
-                        let tickX = inset + width * CGFloat(index) / CGFloat(count)
-                        let tick = CGRect(x: tickX - 0.85, y: 22 - height / 2, width: 1.7, height: height)
-                        let colour = tickX <= x ? palette.active : palette.muted
-                        context.fill(Path(roundedRect: tick, cornerRadius: 1),
-                                     with: .color(colour.opacity(major ? 0.95 : 0.49)))
-                    }
-                }
-                Capsule().fill(palette.orange).frame(width: 5, height: 32)
-                    .overlay(Capsule().stroke(palette.paper, lineWidth: 1))
-                    .overlay(Capsule().stroke(focused ? palette.active : .clear, lineWidth: 1).padding(-3))
-                    .position(x: x, y: 22)
-                    .animation(scrolling || reduced ? nil : .snappy(duration: 0.16), value: selected)
-                ForEach(choices.indices, id: \.self) { i in
-                    let at = inset + width * CGFloat(i) / CGFloat(intervals)
-                    if width / CGFloat(intervals) >= 47 || i == 0 || i == intervals {
-                        Text(choices[i].label)
-                            .font(.system(size: 10, weight: selected == i ? .semibold : .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(selected == i ? palette.active : palette.muted)
-                            .lineLimit(1).fixedSize()
-                            .position(x: at, y: 49)
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                scrolling = true
-                let unit = max(0, min(1, (drag.location.x - inset) / width))
-                choose(Int((unit * CGFloat(intervals)).rounded()))
-            }.onEnded { _ in scrolling = false })
-        }
-        .frame(height: 62)
-        .focusable().focused($focused).focusEffectDisabled()
-        .onKeyPress(.leftArrow) { choose(max(0, selected - 1)); return .handled }
-        .onKeyPress(.rightArrow) { choose(min(choices.count - 1, selected + 1)); return .handled }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Video quality")
-        .accessibilityValue(choices.indices.contains(selected) ? choices[selected].label : "")
-        .accessibilityAdjustableAction { direction in
-            choose(max(0, min(choices.count - 1, selected + (direction == .increment ? 1 : -1))))
-        }
-    }
-}
-
-/// Thumbnails use a small memory-only cache. No URLs or page data go to disk.
-private actor ThumbnailStore {
-    static let shared = ThumbnailStore()
-    private let memory = NSCache<NSURL, NSData>()
-    private let client: URLSession
-
-    private init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForResource = 12
-        configuration.httpShouldSetCookies = false
-        configuration.urlCache = nil
-        configuration.httpMaximumConnectionsPerHost = 3
-        client = URLSession(configuration: configuration)
-        memory.totalCostLimit = 6 * 1024 * 1024
-        memory.countLimit = 44
-    }
-
-    func thumbnail(_ url: URL) async -> CGImage? {
-        guard (try? Downloader.validatedURL(url.absoluteString)) != nil else { return nil }
-        var data = Data()
-        if let cached = memory.object(forKey: url as NSURL) {
-            data = cached as Data
-        } else {
-            let limit = 3 * 1024 * 1024
-            guard let (bytes, response) = try? await client.bytes(from: url),
-                  let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  response.expectedContentLength <= limit else { return nil }
-            do {
-                for try await byte in bytes {
-                    if data.count >= limit || Task.isCancelled { return nil }
-                    data.append(byte)
-                }
-            } catch { return nil }
-            memory.setObject(data as NSData, forKey: url as NSURL, cost: data.count)
-        }
-        guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                        kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: 540]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-    }
-}
-
-struct Poster: View {
-    let item: MediaItem
-    var width: CGFloat = 80
-    @Environment(\.colorScheme) private var scheme
-    @State private var image: CGImage?
-    var body: some View {
-        let palette = Palette(scheme)
-        let height = width * 9 / 16
-        ZStack {
-            palette.key
-            if let image {
-                Image(decorative: image, scale: 1).resizable().scaledToFill()
-            } else {
-                Image(systemName: item.qualities.first?.kind == .audio ? "waveform" : "film")
-                    .font(.system(size: width > 98 ? 20 : 15))
-                    .foregroundStyle(palette.muted)
-            }
-        }
-        .frame(width: width, height: height)
-        .clipped()
-        .overlay(alignment: .bottomTrailing) {
-            if let duration = item.duration {
-                Text(Display.time(duration)).font(.system(size: 10, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(.white).padding(.horizontal, 4).padding(.vertical, 2)
-                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
-                    .padding(4)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .task(id: item.thumbnail) {
-            image = nil
-            if let url = item.thumbnail {
-                let result = await ThumbnailStore.shared.thumbnail(url)
-                if !Task.isCancelled { image = result }
-            }
+        Canvas { context, size in
+            let unit = min(size.width, size.height) / 24
+            context.scaleBy(x: unit, y: unit)
+            var mark = Path()
+            mark.move(to: CGPoint(x: 12, y: 2.4))
+            mark.addLine(to: CGPoint(x: 12, y: 14.1))
+            mark.move(to: CGPoint(x: 6.8, y: 9.7))
+            mark.addLine(to: CGPoint(x: 12, y: 14.1))
+            mark.addLine(to: CGPoint(x: 17.2, y: 9.7))
+            mark.move(to: CGPoint(x: 2.5, y: 19.8))
+            mark.addQuadCurve(to: CGPoint(x: 21.5, y: 19.8), control: CGPoint(x: 12, y: 16.4))
+            mark.move(to: CGPoint(x: 12, y: 18.2))
+            mark.addLine(to: CGPoint(x: 12, y: 21.5))
+            context.stroke(mark, with: .foreground, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         }
         .accessibilityHidden(true)
+    }
+}
+
+extension Quality {
+    var shortLabel: String {
+        switch height {
+        case 2160: return "4K"
+        case 4320: return "8K"
+        case let h?: return String(h)
+        case nil: return label
+        }
+    }
+
+    var readout: (value: String, unit: String) {
+        if kind == .audio {
+            if let rate = audioBitrate, rate.isFinite, (1...1_000_000).contains(rate) {
+                return (String(Int(rate.rounded())), "kbps")
+            }
+            return (fileExtension.uppercased(), "")
+        }
+        if height == 2160 { return ("4", "K") }
+        if height == 4320 { return ("8", "K") }
+        if let height { return (String(height), "p") }
+        return (label, "")
+    }
+
+    var facts: String {
+        let ext = fileExtension.uppercased()
+        var names = readout.value == ext ? [] : [ext]
+        if let codec, codec.caseInsensitiveCompare(ext) != .orderedSame { names.append(codec) }
+        if kind == .video, let fps, fps.isFinite, (1...1_000).contains(fps) {
+            let value = fps.formatted(.number.precision(.fractionLength(0...2)))
+            names.append("\(value) fps")
+        }
+        if names.isEmpty { names.append(kind == .audio ? "Audio only" : "Video") }
+        return names.joined(separator: "   ·   ")
     }
 }

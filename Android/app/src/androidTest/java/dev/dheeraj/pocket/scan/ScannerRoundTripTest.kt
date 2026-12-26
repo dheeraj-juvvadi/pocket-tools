@@ -62,6 +62,38 @@ class ScannerRoundTripTest {
         return store.import(uri, InputSource.SystemCamera).copy(crop = crop)
     }
 
+    @Test fun fullEditionReadsTextAndWritesASearchableScanLocally() = runBlocking {
+        org.junit.Assume.assumeTrue(dev.dheeraj.pocket.BuildConfig.FLAVOR == "full")
+        val store = workspace()
+        val destination = workspace()
+        try {
+            val image = Bitmap.createBitmap(1152, 800, Bitmap.Config.ARGB_8888)
+            Canvas(image).apply {
+                drawColor(Color.WHITE)
+                val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 64f }
+                drawText("POCKET CAMERA", 64f, 140f, text)
+                drawText("Field Studio", 64f, 310f, text)
+                drawText("December 2026", 64f, 430f, text)
+            }
+            val uri = store.cameraUri()
+            context.contentResolver.openOutputStream(uri)!!.use {
+                check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            image.recycle()
+            val page = store.import(uri, InputSource.SystemCamera).copy(crop = Crop.Full)
+            assertTrue(store.read(page).contains("CAMERA", ignoreCase = true))
+            val prepared = store.prepare(ScanBook(listOf(page)), PdfOptions("Proof.pdf", searchable = true)) {}
+            assertEquals(0, prepared.pagesWithoutText)
+            val export = destination.cameraUri()
+            store.save(export, prepared)
+            val bytes = context.contentResolver.openInputStream(export)!!.use { it.readBytes() }
+            assertTrue(bytes.toString(Charsets.ISO_8859_1).contains("3 Tr"))
+        } finally {
+            store.delete()
+            destination.delete()
+        }
+    }
+
     @Test fun perspectiveAndRotationRespectTheOriginalFourCorners() = runBlocking {
         val store = workspace()
         try {

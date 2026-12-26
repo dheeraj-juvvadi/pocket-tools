@@ -6,6 +6,14 @@ enum PocketApp {
     @MainActor static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        // Finder normally reopens the existing process. A direct invocation of
+        // the bundled executable must not create a second status item either.
+        if let bundle = Bundle.main.bundleIdentifier,
+           let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+            .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
+            existing.activate()
+            return
+        }
         let delegate = PocketDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
@@ -28,9 +36,9 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         status.button?.action = #selector(toggle)
         status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         status.button?.imagePosition = .imageOnly
-        status.button?.setAccessibilityLabel("Pocket downloads")
+        status.button?.setAccessibilityLabel("Pocket Bar downloads")
         popover.behavior = .transient
-        popover.animates = true
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.delegate = self
         let host = NSHostingController(rootView: PocketPanel(model: model))
         host.sizingOptions = [.preferredContentSize]
@@ -38,15 +46,30 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.requestClose = { [weak self] in self?.popover.performClose(nil) }
         model.chooseFolder = { [weak self] in self?.selectDestination() }
         model.queue.didChange = { [weak self] in self?.refreshStatus() }
-        installEditMenu()
+        installMenus()
         refreshStatus()
         #if DEBUG
         if CommandLine.arguments.contains("--show-pocket") { present() }
         #endif
     }
 
-    private func installEditMenu() {
+    private func installMenus() {
         let bar = NSMenu()
+        let app = NSMenu(title: "Pocket Bar")
+        let applicationItem = NSMenuItem()
+        bar.addItem(applicationItem)
+        applicationItem.submenu = app
+        for (title, selector, key) in [
+            ("New Download", #selector(newDownload), "n"),
+            ("Enter Link", #selector(enterLink), "l"),
+            ("Downloads", #selector(transfers), "d"),
+            ("Settings…", #selector(settings), ","),
+            ("Close", #selector(closePanel), "w"),
+            ("Quit Pocket Bar", #selector(quit), "q")
+        ] {
+            let command = app.addItem(withTitle: title, action: selector, keyEquivalent: key)
+            command.target = self
+        }
         let item = NSMenuItem()
         bar.addItem(item)
         let edit = NSMenu(title: "Edit")
@@ -54,7 +77,13 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             ("Undo", Selector(("undo:")), "z"), ("Cut", #selector(NSText.cut(_:)), "x"),
             ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
             ("Select All", #selector(NSText.selectAll(_:)), "a")
-        ] { edit.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        ] {
+            let command = edit.addItem(withTitle: title, action: action, keyEquivalent: key)
+            if key == "v" {
+                command.action = #selector(pasteFromMenu(_:))
+                command.target = self
+            }
+        }
         item.submenu = edit
         NSApplication.shared.mainMenu = bar
     }
@@ -64,13 +93,15 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return false
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
     @objc private func toggle() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             for (title, action) in [
                 ("Paste link", #selector(paste)), ("Downloads", #selector(transfers)),
                 ("Open folder", #selector(openFolder)), ("Settings…", #selector(settings)),
-                ("Quit Pocket", #selector(quit))
+                ("Quit Pocket Bar", #selector(quit))
             ] {
                 if action == #selector(quit) { menu.addItem(.separator()) }
                 let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
@@ -86,6 +117,16 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func paste() { present(); model.paste() }
+    @objc private func pasteFromMenu(_ sender: Any?) {
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable {
+            editor.paste(sender)
+        } else if popover.isShown {
+            model.paste()
+        }
+    }
+    @objc private func newDownload() { model.home(resetInput: true); present() }
+    @objc private func enterLink() { model.home(); present(); model.focusRequest += 1 }
+    @objc private func closePanel() { popover.performClose(nil) }
     @objc private func transfers() { model.go(to: .transfers); present() }
     @objc private func settings() { model.go(to: .preferences); present() }
     @objc private func openFolder() { NSWorkspace.shared.open(model.folder) }
@@ -93,9 +134,10 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func present() {
         guard let button = statusItem?.button else { return }
-        model.lastBrowser = Browser.recent(previous: model.lastBrowser)
-        NSApp.activate(ignoringOtherApps: true)
+        model.updateBrowsers()
+        NSApp.activate()
         if !popover.isShown {
+            popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
         popover.contentViewController?.view.window?.makeKey()
@@ -131,7 +173,7 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let button = statusItem?.button
         button?.toolTip = running.map { item in
             (progress.map { "\($0)% · " } ?? "") + item.item.title
-        } ?? "Pocket · Option-click to paste"
+        } ?? "Pocket Bar · Option-click to paste"
         guard button?.image == nil || progress != lastProgress || busy != wasBusy else { return }
         lastProgress = progress
         wasBusy = busy
@@ -161,16 +203,19 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 tray.stroke()
                 tray.removeAllPoints()
                 NSColor.black.setStroke()
-                let amount = CGFloat(percent ?? 18) / 100
-                tray.appendArc(withCenter: .init(x: 10, y: 10), radius: 8.7,
-                               startAngle: 90, endAngle: 90 - max(0.035, amount) * 360, clockwise: true)
+                if let percent, percent > 0 {
+                    tray.appendArc(withCenter: .init(x: 10, y: 10), radius: 8.7,
+                                   startAngle: 90, endAngle: 90 - CGFloat(percent) * 3.6, clockwise: true)
+                } else if percent == nil {
+                    tray.setLineDash([1, 3], count: 2, phase: 0)
+                    tray.appendArc(withCenter: .init(x: 10, y: 10), radius: 8.7, startAngle: 0, endAngle: 360)
+                }
             } else {
-                tray.move(to: .init(x: 2.6, y: 8))
-                tray.line(to: .init(x: 2.6, y: 5.6))
-                tray.curve(to: .init(x: 5, y: 3.2), controlPoint1: .init(x: 2.6, y: 4), controlPoint2: .init(x: 3.5, y: 3.2))
-                tray.line(to: .init(x: 15, y: 3.2))
-                tray.curve(to: .init(x: 17.4, y: 5.6), controlPoint1: .init(x: 16.5, y: 3.2), controlPoint2: .init(x: 17.4, y: 4))
-                tray.line(to: .init(x: 17.4, y: 8))
+                tray.move(to: .init(x: 2.5, y: 3.4))
+                tray.curve(to: .init(x: 17.5, y: 3.4),
+                           controlPoint1: .init(x: 7, y: 5.1), controlPoint2: .init(x: 13, y: 5.1))
+                tray.move(to: .init(x: 10, y: 4.65))
+                tray.line(to: .init(x: 10, y: 2.3))
             }
             tray.stroke()
             return true
@@ -181,17 +226,19 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !quitting else { return .terminateLater }
-        guard model.queue.pendingCount > 0 else { model.home(); return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Quit and stop downloads?"
-        alert.informativeText = "Unfinished transfers will be cancelled. Your saved files will stay in place."
-        alert.addButton(withTitle: "Keep downloading")
-        alert.addButton(withTitle: "Stop and quit")
-        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        if model.queue.pendingCount > 0 {
+            let alert = NSAlert()
+            alert.messageText = "Quit and stop downloads?"
+            alert.informativeText = "Unfinished transfers will be cancelled. Your saved files will stay in place."
+            alert.addButton(withTitle: "Keep downloading")
+            alert.addButton(withTitle: "Stop and quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        } else if model.page != .inspecting && model.page != .resolving {
+            return .terminateNow
+        }
         quitting = true
-        model.home()
         Task {
-            await model.queue.cancelAll()
+            await model.prepareToQuit()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

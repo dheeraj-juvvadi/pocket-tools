@@ -3,7 +3,7 @@ import Foundation
 
 /// A one-shot child process. All mutable state below lives on a private serial
 /// queue. Neither a Swift executor thread nor the main run loop waits for I/O.
-final class Command: @unchecked Sendable {
+package final class Command: @unchecked Sendable {
     private let queue = DispatchQueue(label: "PocketEngine.command", qos: .userInitiated)
     private let executable: URL
     private let arguments: [String]
@@ -23,7 +23,7 @@ final class Command: @unchecked Sendable {
     private var status: Int32?
     private var group: pid_t?
 
-    init(executable: URL, arguments: [String], directory: URL? = nil, timeout: TimeInterval? = nil,
+    package init(executable: URL, arguments: [String], directory: URL? = nil, timeout: TimeInterval? = nil,
          limit: Int = 24 * 1_024 * 1_024, fallback: EngineError = .metadata,
          lines: AsyncStream<String>.Continuation? = nil) {
         self.executable = executable
@@ -35,7 +35,7 @@ final class Command: @unchecked Sendable {
         self.lines = lines
     }
 
-    func run() async throws -> Data {
+    package func run() async throws -> Data {
         defer { lines?.finish() }
         try Task.checkCancellation()
         return try await withTaskCancellationHandler {

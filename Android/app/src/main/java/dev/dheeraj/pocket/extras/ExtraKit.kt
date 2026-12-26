@@ -113,14 +113,14 @@ internal fun ToolFrame(
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 8.dp, end = Gutter),
+            Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 12.dp, end = Gutter),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
             Spacer(Modifier.width(4.dp))
             Text(
                 title, Modifier.weight(1f).semantics { heading() },
-                style = ExtraType.title, maxLines = if (largeText) 2 else 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleLarge, maxLines = if (largeText) 2 else 1, overflow = TextOverflow.Ellipsis,
             )
             action()
         }

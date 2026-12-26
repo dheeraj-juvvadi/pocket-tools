@@ -45,11 +45,16 @@ jobs:
       - name: Run all Swift tests and require the loopback integration
         run: |
           mkdir -p "$RUNNER_TEMP/swift-reports"
-          swift test --xunit-output "$RUNNER_TEMP/swift-reports/tests.xml"
+          swift test -Xswiftc -warnings-as-errors --xunit-output "$RUNNER_TEMP/swift-reports/tests.xml"
           python3 ../scripts/ci/check-tests.py "$RUNNER_TEMP/swift-reports" selectDownloadMergeAndExtract
 
-      - name: Build release
-        run: swift build -c release
+      - name: Build and verify the signed app bundle
+        run: |
+          ../scripts/build-mac.sh
+          app="../dist/Pocket Bar.app"
+          codesign --verify --strict --deep "$app"
+          test -s "$app/Contents/Resources/PocketBar.icns"
+          test "$(find "$app/Contents/Resources/Voices" -name '*.m4a' | wc -l)" -eq 10
 
       - name: Upload Swift test reports
         if: ${{ !cancelled() }}

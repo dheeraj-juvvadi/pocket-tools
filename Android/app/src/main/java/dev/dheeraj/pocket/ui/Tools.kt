@@ -33,7 +33,7 @@ internal fun FilterStrip(items: List<String>, selected: String, select: (String)
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (value in items) {
             val on = value == selected
-            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
+            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).semantics { this.selected = on }
                 .clickable(role = Role.Tab) {
                     if (!on) feedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
                     select(value)
@@ -41,7 +41,7 @@ internal fun FilterStrip(items: List<String>, selected: String, select: (String)
                 Text(value, style = MaterialTheme.typography.labelMedium,
                     color = if (on) c.background else c.onSurfaceVariant,
                     modifier = Modifier.background(if (on) c.onSurface else c.surfaceContainer,
-                        RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 11.dp))
+                        RoundedCornerShape(14.dp)).padding(horizontal = if (items.size >= 5) 11.dp else 16.dp, vertical = 11.dp))
             }
         }
     }
@@ -63,6 +63,7 @@ fun ToolsScreen(store: PocketStore, back: () -> Unit, open: (String) -> Unit) {
     val focus = LocalFocusManager.current
     var search by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("All") }
+    val touch = androidx.compose.ui.platform.LocalHapticFeedback.current
     val tools = remember(search, category) {
         ToolCatalog.all.filter { (category == "All" || it.group == category) && it.matches(search) }
     }
@@ -102,7 +103,11 @@ fun ToolsScreen(store: PocketStore, back: () -> Unit, open: (String) -> Unit) {
                                     maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                             }
                             val pinned = tool.id in store.pinned
-                            IconButton({ store.togglePin(tool.id) }) {
+                            IconButton({
+                                store.togglePin(tool.id)
+                                touch.performHapticFeedback(if (pinned) androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff
+                                    else androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOn)
+                            }) {
                                 Icon(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                                     if (pinned) "Unpin " + tool.title else "Pin " + tool.title,
                                     Modifier.size(18.dp), tint = if (pinned) c.primary else c.outline)

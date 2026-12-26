@@ -44,10 +44,12 @@ internal object ScreenshotReader {
     private suspend fun text(context: Context, image: Bitmap): String? {
         val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         try {
-            val status = withTimeoutOrNull(1_000L) {
-                ModuleInstall.getClient(context).areModulesAvailable(reader).awaitScanResult()
+            if (dev.dheeraj.pocket.BuildConfig.FLAVOR == "lite") {
+                val status = withTimeoutOrNull(1_000L) {
+                    ModuleInstall.getClient(context).areModulesAvailable(reader).awaitScanResult()
+                }
+                if (status?.areModulesAvailable() != true) return null
             }
-            if (status?.areModulesAvailable() != true) return null
             return reader.process(InputImage.fromBitmap(image, 0)).awaitScanResult().text
         } finally {
             reader.close()

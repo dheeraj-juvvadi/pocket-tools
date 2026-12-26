@@ -95,6 +95,22 @@ internal object PdfOps {
         }
     }
 
+    /** Draw a visible handwritten mark. The existing content, forms, links and other pages stay as PDF objects. */
+    fun sign(source: PdfFile, index: Int, mark: InkMark, target: File, steps: Steps) {
+        val page = source.pages.getOrNull(index) ?: throw ToolException("Choose a page first.")
+        val space = PageSpace.of(source, page)
+        val overlay = space.commands(mark)
+        PdfWriter(target).use { writer ->
+            val copier = Copier(source, writer, null, emptyList(), HashSet(),
+                inkPage = page.ref.number, ink = overlay)
+            val root = copier.map(source.trailer["Root"] ?: throw PdfDamagedException("no catalog")) as PdfRef
+            val info = copier.info()
+            copier.drain(steps)
+            if (!copier.appliedInk) throw ToolException("Could not place this signature.")
+            writer.finish(root, info)
+        }
+    }
+
     /** One photo per page. A null [paper] makes each page the shape of its photo. */
     fun fromPhotos(
         count: Int,
@@ -275,7 +291,11 @@ private class Copier(
     kept: List<Int>,
     private val takenNames: MutableSet<String>,
     private val replace: (PdfStream) -> Replacement? = { null },
+    private val inkPage: Int? = null,
+    private val ink: ByteArray? = null,
 ) {
+    var appliedInk = false
+        private set
     private val numbers = HashMap<Int, PdfRef>()
     private val queue = ArrayDeque<PdfRef>()
     private val allPages = if (tree == null) emptySet() else source.pages.mapTo(HashSet()) { it.ref.number }
@@ -334,7 +354,24 @@ private class Copier(
     fun drain(steps: Steps) {
         while (true) {
             val ref = queue.removeFirstOrNull() ?: return
-            write(numbers.getValue(ref.number), source.load(ref))
+            val target = numbers.getValue(ref.number)
+            val value = source.load(ref)
+            if (inkPage == ref.number && ink != null && value is PdfDict) {
+                val existing = value["Contents"]
+                val streams = when (val resolved = source.resolve(existing)) {
+                    PdfNull -> emptyList()
+                    is PdfStream -> listOfNotNull(existing)
+                    is PdfArray -> resolved.items
+                    else -> throw ToolException("This page has unreadable contents.")
+                }
+                if (streams.any { it !is PdfRef }) throw ToolException("This page has unsupported drawing commands.")
+                // Isolate any page-level transforms from the mark, even if the last stream changes the CTM.
+                val prefix = writer.addStream(PdfDict(), "q\n".toByteArray())
+                val suffix = writer.addStream(PdfDict(), "\nQ\n".toByteArray() + ink)
+                val contents = PdfArray(listOf(prefix) + streams.map(::map) + suffix)
+                writer.put(target, mapDict(value - setOf("Contents")) + mapOf("Contents" to contents))
+                appliedInk = true
+            } else write(target, value)
             copied++
             steps.step(copied, copied + queue.size)
         }
