@@ -83,10 +83,31 @@ jobs:
           if-no-files-found: warn
 
   emulator:
-    name: Android Lite device tests (API 35)
+    name: Android Lite ${{ matrix.suite }} (API 35)
     if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Keep the calendar, player and gallery on a fresh virtual device. The
+    # previous AVD repeatedly went offline after the first 80 media tests.
+    # These complementary runner filters also include newly added tests.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: gallery
+            filter: package
+            required: >-
+              ScreenshotSyncAndroidTest RecallIndexAndroidTest MediaCatalogAndroidTest
+              AgendaPlaybackTest PhotoDeliveryAndroidTest LegacyReceiptAndroidTest
+              PhoneDigestAndroidTest PhotoSaveAndroidTest MediaPagingAndroidTest
+              GalleryRenderingAndroidTest
+          - suite: tools
+            filter: notPackage
+            required: >-
+              ScannerRoundTripTest PhotoFilesAndroidTest PhotoRestoreTest
+              FitScreenAndroidTest FitRestoreTest ToolSearchAndroidTest
+              VideoRoundTripTest VideoRestoreTest ExtraFilesAndroidTest
+              CameraPermissionTest ScreenshotLimitAndroidTest
     steps:
       - *checkout
       - *java
@@ -99,34 +120,36 @@ jobs:
           sudo chmod g+rw /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
 
-      - name: Run the full Lite instrumentation suite
+      - name: Run Lite ${{ matrix.suite }} instrumentation
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
+          ram-size: 3072M
           disable-linux-hw-accel: false
           disable-animations: true
           emulator-options: >-
             -accel on -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -no-audio
             -no-boot-anim -camera-back none -no-metrics
           working-directory: Android
-          script: ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest
+          script: >-
+            ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.${{ matrix.filter }}=dev.dheeraj.pocket.sync
 
-      - name: Require scanner, photo, video and document tests to have run
+      - name: Require the expected suites to have run
+        env:
+          REQUIRED: ${{ matrix.required }}
         run: |
+          read -ra suites <<< "$REQUIRED"
           python3 scripts/ci/check-tests.py Android/app/build/outputs/androidTest-results/connected \
-            ScannerRoundTripTest PhotoFilesAndroidTest PhotoRestoreTest FitScreenAndroidTest FitRestoreTest ToolSearchAndroidTest \
-            VideoRoundTripTest VideoRestoreTest ExtraFilesAndroidTest ScreenshotSyncAndroidTest \
-            RecallIndexAndroidTest MediaCatalogAndroidTest CameraPermissionTest AgendaPlaybackTest \
-            PhotoDeliveryAndroidTest ScreenshotLimitAndroidTest LegacyReceiptAndroidTest PhoneDigestAndroidTest PhotoSaveAndroidTest \
-            MediaPagingAndroidTest GalleryRenderingAndroidTest
+            "${suites[@]}"
 
       - name: Upload device test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-device-tests
+          name: android-device-tests-${{ matrix.suite }}
           path: Android/app/build/reports/androidTests/connected/
           retention-days: 3
           if-no-files-found: warn
