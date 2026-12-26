@@ -15,6 +15,8 @@ open "dist/Pocket Bar.app"
 
 Click the menu bar download icon to paste or drop a link. You can also paste up to twelve full URLs together or choose a supported browser tab. Option-click pastes immediately. Choose the clip and quality before saving. Right-click for the downloads folder, settings and quit. The app follows the Mac appearance. Choose a completion sound in Settings to hear a small pop or one of the nine voices.
 
+If Sift is installed, choose **Find in Sift** beside a saved MP4 or MOV in Downloads. This opens the selected local video for searchable frame indexing. The rest of the folder stays out of the library unless you choose to watch it.
+
 Only save material you are allowed to keep. Pages requiring authentication, copy protection or preview-only access may be unavailable. Tests use generated local media. Internet examples are opt-in.
 
 ## Android

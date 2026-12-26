@@ -46,7 +46,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/swift-reports"
           swift test -Xswiftc -warnings-as-errors --xunit-output "$RUNNER_TEMP/swift-reports/tests.xml"
-          python3 ../scripts/ci/check-tests.py "$RUNNER_TEMP/swift-reports" selectDownloadMergeAndExtract
+          python3 ../scripts/ci/check-tests.py "$RUNNER_TEMP/swift-reports" selectDownloadMergeAndExtract onlySavedMoviesOfferTheOptionalLibraryHandoff
 
       - name: Build and verify the signed app bundle
         run: |

@@ -92,6 +92,30 @@ struct NativeCaptureTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["POCKET_CAPTURE_DIR"] != nil))
+    func renderSavedMovies() async throws {
+        _ = NSApplication.shared
+        let root = try #require(ProcessInfo.processInfo.environment["POCKET_CAPTURE_DIR"])
+        let folder = URL(fileURLWithPath: root, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let domain = "dev.pocket.capture." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: domain))
+        defer { prefs.removePersistentDomain(forName: domain) }
+        let examples = ["In the studio.mp4", "Pocket walkthrough.mov", "Field notes.m4a"].enumerated().map { i, name in
+            SavedFile(id: UUID(), url: folder.appendingPathComponent(name),
+                      title: (name as NSString).deletingPathExtension, quality: ["720p", "1080p", "Audio"][i],
+                      savedAt: .now.addingTimeInterval(-Double((i+1)*300)))
+        }
+        prefs.set(try JSONEncoder().encode(examples), forKey: "pocket.history")
+        let panel = PanelModel(engine: CaptureEngine(), defaults: prefs)
+        panel.go(to: .transfers)
+        for appearance in [PocketAppearance.dark, .light] {
+            panel.appearance = appearance
+            let path = folder.appendingPathComponent(appearance.rawValue.lowercased() + "-saved.png")
+            try await capture(PocketPanel(model: panel), destination: path)
+        }
+    }
+
     private func capture(_ root: some View, destination: URL) async throws {
         let view = NSHostingView(rootView: root)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 396, height: 540),

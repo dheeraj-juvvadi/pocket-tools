@@ -72,6 +72,8 @@ struct SavedRow: View {
     @Environment(\.colorScheme) private var scheme
     @State private var missing = false
     @State private var hovered = false
+    @State private var sift: URL?
+    @State private var handoffFailed = false
     private var p: Palette { Palette(scheme) }
     private var details: String {
         if missing { return "Moved or removed" }
@@ -99,12 +101,21 @@ struct SavedRow: View {
             if missing {
                 IconKey("xmark", "Remove from history") { queue.forget(file.id) }
             } else {
+                if let sift {
+                    IconKey("text.magnifyingglass", "Find in Sift") { find(in: sift) }
+                }
                 IconKey("folder", "Reveal in Finder", action: reveal)
             }
         }
         .frame(height: 44)
+        .onAppear { if SiftHandoff.supports(file.url) { sift = SiftHandoff.installedApplication() } }
+        .alert("Couldn’t open this video in Sift", isPresented: $handoffFailed) {
+            Button("Show in Finder", action: reveal)
+            Button("OK", role: .cancel) {}
+        } message: { Text("Check that Sift is installed and the video is still available.") }
         .contextMenu {
             Button("Open", action: open)
+            if let sift { Button("Find in Sift") { find(in: sift) } }
             Button("Show in Finder", action: reveal)
             Button("Copy file") {
                 guard file.exists else { missing = true; return }
@@ -113,6 +124,14 @@ struct SavedRow: View {
             }
             Divider()
             Button("Remove from history") { queue.forget(file.id) }
+        }
+    }
+
+    private func find(in app: URL) {
+        guard file.exists else { missing = true; return }
+        Task {
+            do { try await SiftHandoff.send(file.url, to: app) }
+            catch { handoffFailed = true }
         }
     }
 

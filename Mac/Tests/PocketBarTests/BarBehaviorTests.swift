@@ -22,6 +22,27 @@ struct BarBehaviorTests {
         }
     }
 
+    @Test @MainActor func onlySavedMoviesOfferTheOptionalLibraryHandoff() async throws {
+        let file = URL(fileURLWithPath: "/tmp/A walk #2.MP4")
+        #expect(SiftHandoff.supports(file))
+        #expect(!SiftHandoff.supports(URL(string: "https://example.org/watch.mp4")!))
+        #expect(!SiftHandoff.supports(file.appendingPathExtension("part")))
+        #expect(!SiftHandoff.supports(file.deletingPathExtension().appendingPathExtension("m4a")))
+        var details: [String: Any] = ["CFBundleIdentifier": SiftHandoff.identifier]
+        #expect(!SiftHandoff.canReceive(details))
+        details["CFBundleDocumentTypes"] = [["LSItemContentTypes": ["public.movie", "public.image"]]]
+        #expect(SiftHandoff.canReceive(details))
+        details["CFBundleIdentifier"] = "org.example.wrongapp"
+        #expect(!SiftHandoff.canReceive(details))
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        do {
+            try await SiftHandoff.send(missing, to: missing)
+            Issue.record("The movie is missing")
+        } catch let error as CocoaError {
+            #expect(error.code == .fileReadNoSuchFile)
+        }
+    }
+
     @Test func genuineFormatDetails() {
         let audio = Quality(id: "audio", kind: .audio, label: "Audio", height: nil, fps: nil,
                             fileExtension: "m4a", codec: "AAC", bytes: nil, estimated: false, audioBitrate: 255.9)
