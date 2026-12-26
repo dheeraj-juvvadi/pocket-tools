@@ -96,6 +96,7 @@ internal class SiftSync private constructor(private val app: Context) {
                 prefs.edit().putString("tree",uri.toString()).putString("name",name).putBoolean("allMedia",false)
                     .remove("generation").apply()
                 if (old?.allMedia == true) catalog(link?.mediaSlot.orEmpty()).reconcile { }
+                ledger.retainSources(files.files)
                 if (old?.tree != uri) old?.release()
                 mutable.update { it.copy(folder=name,problem=null,allMedia=false,media=it.media.copy(local=0)) }
                 schedule()
@@ -117,7 +118,10 @@ internal class SiftSync private constructor(private val app: Context) {
             val name = if (library.access == MediaAccess.All) "All photos & videos" else "Selected photos & videos"
             prefs.edit().putString("tree",PhoneMedia.pictures.toString()).putString("name",name)
                 .putBoolean("allMedia",true).remove("generation").apply()
-            if (previous?.allMedia == false) previous.release()
+            if (previous?.allMedia == false) {
+                ledger.retainSources(emptyList())
+                previous.release()
+            }
             mutable.update { it.copy(folder=name,allMedia=true,access=library.access,problem=null) }
             try {
                 refreshOrigins()
@@ -280,6 +284,7 @@ internal class SiftSync private constructor(private val app: Context) {
                 try {
                     refreshOrigins()
                     val list = source.list { owner.ensureActive() }
+                    ledger.retainSources(list.files)
                     val name = if (source.allMedia) when (library.access) {
                         MediaAccess.All -> "All photos & videos"
                         MediaAccess.Selected -> "Selected photos & videos"
@@ -461,6 +466,7 @@ internal class SiftSync private constructor(private val app: Context) {
             gate.withLock {
                 val old = link ?: SiftLink.decode(prefs.getString("pending",null))
                 tree?.release()
+                ledger.retainSources(emptyList())
                 if (old != null) runCatching { ledger.clearIndex(old.pin) }
                 val media = catalog(old?.mediaSlot.orEmpty())
                 MediaReceiver(app,media).clear()

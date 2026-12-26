@@ -71,6 +71,39 @@ class RecallIndexAndroidTest {
         } finally { app.deleteDatabase(name) }
     }
 
+    @Test fun switchingToPhotoAccessRetiresOldFolderLinksAndKeepsFullSearchText() {
+        val old = Uri.parse("content://documents/tree/old/Screenshot.png")
+        val now = Uri.parse("content://media/external/images/media/42")
+        val shot = Shot(0,hash,200,1000,"png")
+        val original = "6:40 LEI\nPocket\nAll your tools, tucked away."
+        try {
+            ShotLedger(app,name).useLedger { ledger ->
+                val db = ledger.writableDatabase
+                ledger.note("mac",shot,-1)
+                ledger.stamp(LocalShot(old,200,1000,"png"),shot)
+                RecallIndex.ingest(db,"mac",JSONArray().put(item(hash,"Pocket",original,"Screenshots")))
+                val current = LocalShot(now,200,1000,"png")
+                ledger.stamp(current,shot)
+                fun find() = RecallIndex.find(db,"mac","")
+                assertEquals(now,find().items.single().uri)
+                ledger.retainSources(listOf(current))
+                val result = find()
+                val row = result.items.single()
+                assertEquals(now,row.uri)
+                assertEquals(listOf(now),result.shelves.single().covers)
+                assertEquals("All your tools, tucked away.",row.preview)
+                assertEquals(original,RecallIndex.details(db,"mac",row).body)
+                assertEquals("",RecallIndex.excerpt("street","** FJlll"))
+                assertEquals("import Foundation",RecallIndex.excerpt("Sort.swift","Sort. swif t\nimport Foundation"))
+                ledger.retainSources(listOf(current.copy(date=1001)))
+                assertNull(find().items.single().uri)
+                assertTrue(find().shelves.single().covers.isEmpty())
+                assertEquals(1,find().count)
+                assertEquals(setOf(hash),ledger.known("mac",listOf(hash)))
+            }
+        } finally { app.deleteDatabase(name) }
+    }
+
     @Test fun failedTransactionAndForgedPageNeverBecomeResults() {
         try {
             ShotLedger(app,name).useLedger { ledger ->

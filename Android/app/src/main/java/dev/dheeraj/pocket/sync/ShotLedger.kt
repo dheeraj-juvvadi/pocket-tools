@@ -67,6 +67,30 @@ internal class ShotLedger(context: Context, name: String = "sift-receipts.db") :
         } }
     }
 
+    /** Keep only origins that still belong to the selected source. An SAF tree
+     * and MediaStore can name the same file with different URIs. Keeping the
+     * old one after permission changes makes a correct search result unusable. */
+    fun retainSources(files: List<LocalShot>) {
+        if (files.isEmpty()) {
+            writableDatabase.delete("stamps",null,null)
+            return
+        }
+        val accessible = files.associateBy { it.uri.toString() }
+        val expired = readableDatabase.rawQuery("SELECT uri,bytes,modified FROM stamps",null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val key = cursor.getString(0)
+                    val source = accessible[key]
+                    if (source == null || source.size != cursor.getLong(1) || source.date != cursor.getLong(2)) add(key)
+                }
+            }
+        }
+        for (batch in expired.chunked(256)) {
+            val args = batch.joinToString(",") { "?" }
+            writableDatabase.delete("stamps","uri IN (" + args + ")",batch.toTypedArray())
+        }
+    }
+
     fun invalidate(file: LocalShot) {
         writableDatabase.execSQL("DELETE FROM stamps WHERE uri=?", arrayOf(file.uri.toString()))
     }

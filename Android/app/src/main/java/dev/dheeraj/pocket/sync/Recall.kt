@@ -206,7 +206,19 @@ internal object RecallIndex {
     fun count(db: SQLiteDatabase, pin: String): Int =
         db.rawQuery("SELECT count(*) FROM capture_index WHERE pin=?",arrayOf(pin)).use { it.moveToFirst(); it.getInt(0) }
 
-    private const val LINK = """COALESCE(r.uri,(SELECT s.uri FROM stamps s WHERE s.hash=c.hash AND r.direction IN (-1,0) LIMIT 1))"""
+    private val statusBar = Regex("""(?i)^\d{1,2}[:.]\d{2}\s*(?:am|pm|[a-z]{1,4}|[|•·]+)?$""")
+    private val noise = Regex("""^[^a-zA-Z0-9]*[A-Za-z]{0,2}[ilI1|]{3,}[^a-zA-Z0-9]*$""")
+    private val looseSpace = Regex("""\s+""")
+    internal fun excerpt(title: String, body: String): String {
+        val heading = title.lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
+        val text = body.lineSequence().map { it.trim() }.filter { line ->
+            line.isNotBlank() && !statusBar.matches(line) && !noise.matches(line) &&
+                line.lowercase(Locale.ROOT).filter(Char::isLetterOrDigit) != heading
+        }.joinToString(" ")
+        return looseSpace.replace(text," ").removePrefix(title).trim().take(240).takeIf { it.length >= 5 }.orEmpty()
+    }
+
+    private const val LINK = """COALESCE(r.uri,(SELECT s.uri FROM stamps s WHERE s.hash=c.hash AND r.direction IN (-1,0) ORDER BY s.rowid DESC LIMIT 1))"""
     private const val FROM = """ FROM capture_index c JOIN capture_words w ON w.docid=c.id
         LEFT JOIN receipts r ON r.pin=c.pin AND r.hash=c.hash """
 
@@ -232,11 +244,11 @@ internal object RecallIndex {
                 while (cursor.moveToNext()) {
                     val title = cursor.getString(1)
                     val group = cursor.getString(2)
-                    val excerpt = cursor.getString(5).orEmpty().replace('\n',' ').trim().take(240)
+                    val body = cursor.getString(5).orEmpty()
                     val paid = if (cursor.isNull(10)) null else ReceiptValue.find(cursor.getString(10))
                     val sample = if (paid != null && (query.words.isEmpty() || query.words.any {
                         it in setOf("paid","cost","spend","spent","total","bill","receipt","price","amount") || it.any(Char::isDigit)
-                    })) "Total · " + paid else excerpt.removePrefix(title).trim().takeIf { it.length >= 5 }.orEmpty()
+                    })) "Total · " + paid else excerpt(title,body)
                     val score = if (expression.isEmpty()) 0 else query.score(title,group,sample,close)
                     if (score < 0) continue
                     val uri = cursor.getString(6)?.let(Uri::parse)
