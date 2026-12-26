@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.dheeraj.pocket.download.engine.MediaItem
+import dev.dheeraj.pocket.download.engine.MovieProbe
 import dev.dheeraj.pocket.download.engine.Quality
 import dev.dheeraj.pocket.ui.PocketArt
 
@@ -48,12 +50,13 @@ internal fun SourceCover(
     compact: Boolean, back: () -> Unit, onSource: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val cover = rememberArtwork(item.thumbnail, large = true)
+    val probe = remember(item) { if (item.thumbnail.isNullOrBlank()) MovieProbe.forItem(item) else null }
+    val cover = rememberArtwork(item.thumbnail, large = true, probe = probe)
     val opacity = animateFloatAsState(if (cover != null) 1f else 0f, tween(160), label = "Cover")
     val selection = if (count > 1) "Choose videos" else "Edit link"
     val duration = if (selectedCount == 1) mediaTime(item.durationSeconds) else null
     val countLabel = if (hasMore) "$count+ videos" else "$count videos"
-    val noPoster = item.thumbnail.isNullOrBlank()
+    val noPoster = item.thumbnail.isNullOrBlank() && probe == null
     val frame = when {
         compact -> 104.dp
         noPoster -> 168.dp

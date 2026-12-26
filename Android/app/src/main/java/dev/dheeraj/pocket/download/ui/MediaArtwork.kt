@@ -2,6 +2,9 @@ package dev.dheeraj.pocket.download.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaDataSource
+import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.security.NetworkSecurityPolicy
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -26,6 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import dev.dheeraj.pocket.download.engine.Http
 import dev.dheeraj.pocket.download.engine.Links
+import dev.dheeraj.pocket.download.engine.MovieProbe
 import dev.dheeraj.pocket.ui.PocketArt
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
@@ -79,6 +83,29 @@ internal object MediaArtwork {
         }
     }
 
+    private val videoDecoder = Semaphore(1)
+
+    /** On older phones a full-resolution frame could cost tens of MB. Keep the illustration there. */
+    suspend fun firstFrame(probe: MovieProbe): Bitmap? = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < 27) return@withContext null
+        videoDecoder.withPermit {
+            val reader = MediaMetadataRetriever()
+            try {
+                reader.setDataSource(object : MediaDataSource() {
+                    override fun close() = Unit
+                    override fun getSize() = probe.size
+                    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int) =
+                        probe.read(position, buffer, offset, size)
+                })
+                currentCoroutineContext().ensureActive()
+                reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 920, 760)
+                    ?.apply { prepareToDraw() }
+            } finally {
+                reader.release()
+            }
+        }
+    }
+
     internal fun decode(bytes: ByteArray, large: Boolean): Bitmap? {
         if (bytes.isEmpty() || bytes.size > MAX_INPUT) return null
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -93,15 +120,16 @@ internal object MediaArtwork {
 }
 
 @Composable
-internal fun rememberArtwork(url: String?, large: Boolean = false): ImageBitmap? {
-    if (url.isNullOrBlank()) return null
-    var bitmap by remember(url, large) { mutableStateOf(MediaArtwork.cached(url, large)) }
-    LaunchedEffect(url, large) {
+internal fun rememberArtwork(url: String?, large: Boolean = false, probe: MovieProbe? = null): ImageBitmap? {
+    if (url.isNullOrBlank() && probe == null) return null
+    var bitmap by remember(url, large, probe) { mutableStateOf(url?.let { MediaArtwork.cached(it, large) }) }
+    LaunchedEffect(url, large, probe) {
         if (bitmap != null) return@LaunchedEffect
         try {
             // A fling should not start a network request for every passing row.
             if (!large) delay(90)
-            bitmap = MediaArtwork.load(url, large)
+            bitmap = if (!url.isNullOrBlank()) MediaArtwork.load(url, large)
+                else probe?.let { MediaArtwork.firstFrame(it) }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {

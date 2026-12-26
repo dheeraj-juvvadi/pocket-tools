@@ -29,6 +29,7 @@ Share a link or files with Pocket, or open a file from the home screen. Tap a re
 - **Photo** offers curves, a colour mixer, straightening, cropping, a histogram, film and digital looks, undo and saved presets. The film looks are original interpretations for processed sRGB images. No third-party camera profiles are included.
 - **Fit to size** keeps the actual JPEG under a decimal byte limit. For example, a 50 KB upload accepts at most 49,999 bytes. Specify the exact pixel dimensions or let Pocket adjust the resolution. The file is saved as a new copy.
 - **Documents** includes scanning, OCR, page ordering, merging, splitting, handwritten signatures, image conversion, compression and password protection. To open a protected document, supply its password. Sign PDF draws a visible mark on a new copy and does not certify the document.
+- **Download** can preview a direct MP4 when its first frame is available in the bytes already read for format detection (Android 8.1 and newer). If Pocket detects an AAC track, you can save just the audio as M4A. This still transfers the source movie unless the site offers a separate audio stream.
 - **Video** includes keyframe-aligned trimming, audio extraction, muting and frame export. File support depends on the codecs in the source and on the device.
 - **Other tools** include screenshot actions, a colour picker, joining scrolling screenshots with adjustable overlaps, opaque redaction, batch image processing, metadata removal, and QR code creation and reading.
 

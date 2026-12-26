@@ -58,7 +58,7 @@ class DownloadQueueTest {
 
     private suspend fun add(queue: DownloadQueue, path: String): String {
         val item = native.inspect(server.url + path).items.single()
-        return queue.enqueue(item, item.qualities.single())
+        return queue.enqueue(item, item.qualities.single { it.kind == Quality.Kind.VIDEO })
     }
 
     private suspend fun DownloadQueue.await(id: String, vararg states: DownloadState): DownloadRecord =
@@ -165,7 +165,7 @@ class DownloadQueueTest {
         val queue = queue()
         val item = native.inspect("${server.url}/a.mp4").items.single()
         server.on("/a.mp4") { FixtureServer.Reply(404) }
-        val id = queue.enqueue(item, item.qualities.single())
+        val id = queue.enqueue(item, item.qualities.single { it.kind == Quality.Kind.VIDEO })
         assertEquals(EngineError.NOT_FOUND, queue.await(id, FAILED).error)
         assertEquals(FAILED, ended.single().state)
         server.file("/a.mp4", "video/mp4", Media.mp4())
@@ -185,7 +185,7 @@ class DownloadQueueTest {
         val queue = queue()
         val item = native.inspect("${server.url}/page").items.single()
         valid = 2
-        val id = queue.enqueue(item, item.qualities.single())
+        val id = queue.enqueue(item, item.qualities.single { it.kind == Quality.Kind.VIDEO })
         assertEquals(COMPLETED, queue.await(id, COMPLETED, FAILED).state)
         assertArrayEquals(body, shelf.bytes("Clip.mp4"))
     }
@@ -197,7 +197,7 @@ class DownloadQueueTest {
         val queue = queue()
         val item = native.inspect("${server.url}/a.mp4").items.single()
         network.online.value = false
-        val id = queue.enqueue(item, item.qualities.single())
+        val id = queue.enqueue(item, item.qualities.single { it.kind == Quality.Kind.VIDEO })
         queue.await(id, WAITING_FOR_NETWORK)
         network.online.value = true
         queue.await(id, COMPLETED)
@@ -223,7 +223,7 @@ class DownloadQueueTest {
         val item = native.inspect("${server.url}/a.mp4").items.single()
         server.on("/a.mp4") { FixtureServer.Reply(headers = mapOf("Content-Type" to "video/mp4", "ETag" to "\"1\""), body = body, halfway = { halfway.complete(Unit); Thread.sleep(300) }) }
         val before = queue()
-        val id = before.enqueue(item, item.qualities.single())
+        val id = before.enqueue(item, item.qualities.single { it.kind == Quality.Kind.VIDEO })
         halfway.await()
         while (File(root, "$id/file").length() == 0L) yield()
         val after = restart(before)

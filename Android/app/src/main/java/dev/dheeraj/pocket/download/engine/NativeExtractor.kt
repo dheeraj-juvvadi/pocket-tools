@@ -23,6 +23,7 @@ internal class NativeExtractor(private val http: Http, private val mux: MuxSuppo
     private sealed interface Raw {
         class File(
             val url: String, val extension: String, val bytes: Long?, val info: Mp4.Info?, val headerAt: Long?, val name: String?,
+            val prefix: ByteArray?,
         ) : Raw
         class Manifest(val url: String, val text: String, val isHls: Boolean) : Raw
         class Page(val url: String, val html: String) : Raw
@@ -128,20 +129,27 @@ internal class NativeExtractor(private val http: Http, private val mux: MuxSuppo
             sniffed == null && (reply.mime == "text/html" || reply.mime == "application/xhtml+xml" || start.startsWith("<")) ->
                 Raw.Page(reply.url, reply.text())
             extension != null -> {
-                val lookup = if (extension in MP4_FAMILY) Mp4.look(reply.peek(HEADER_BYTES)) else null
+                val prefix = if (extension in MP4_FAMILY) reply.peek(HEADER_BYTES) else null
+                val lookup = prefix?.let(Mp4::look)
                 val ranged = reply.header("Accept-Ranges").equals("bytes", ignoreCase = true)
-                Raw.File(reply.url, extension, reply.length, lookup?.info, lookup?.headerAt?.takeIf { ranged }, name)
+                Raw.File(reply.url, extension, reply.length, lookup?.info, lookup?.headerAt?.takeIf { ranged }, name, prefix)
             }
             else -> throw EngineException(EngineError.NO_MEDIA, "Not media: ${reply.mime}")
         }
     }
 
     private suspend fun file(raw: Raw.File, source: MediaSource): Opened.Media {
-        val info = raw.info ?: raw.headerAt?.takeIf { it < (raw.bytes ?: 0) }?.let { header(raw.url, source.referer, it) }
+        val tail = raw.headerAt?.takeIf { it in 0 until (raw.bytes ?: 0L) }?.let { header(raw.url, source.referer, it) }
+        val info = raw.info ?: tail?.let(Mp4::header)
         val soundOnly = info != null && info.video == null && info.height == null && info.audio != null
         val extension = if (soundOnly && raw.extension == "mp4") "m4a" else raw.extension
         val kind = MediaTypes.kindOf(extension) ?: Kind.VIDEO
         val lines = Resolution.lines(info?.width, info?.height) ?: source.height
+        val plan = Plan.File(source.url, source.referer)
+        val hasPicture = kind == Kind.VIDEO && (info?.video?.isVideo == true || info?.height != null)
+        if (hasPicture && raw.prefix != null && raw.bytes != null && raw.bytes >= raw.prefix.size) {
+            MovieProbe.remember(plan, MovieProbe(raw.bytes, raw.prefix, raw.headerAt, tail))
+        }
         val quality = Quality(
             id = listOfNotNull("file", extension, lines).joinToString("-"),
             kind = kind,
@@ -150,15 +158,22 @@ internal class NativeExtractor(private val http: Http, private val mux: MuxSuppo
             fileExtension = extension,
             codec = (info?.video ?: info?.audio)?.label,
             bytes = raw.bytes,
-            plan = Plan.File(source.url, source.referer),
+            plan = plan,
         )
-        return Opened.Media(listOf(quality), raw.name?.substringBeforeLast('.') ?: Links.name(source.url), info?.seconds)
+        val options = if (hasPicture && info.audio == Codec.AAC) {
+            val audio = Quality(
+                id = "file-m4a-audio", kind = Kind.AUDIO, label = "Audio", fileExtension = "m4a",
+                codec = Codec.AAC.label, plan = plan.copy(extractAudio = true, sourceBytes = raw.bytes),
+            )
+            listOf(quality, audio)
+        } else listOf(quality)
+        return Opened.Media(options, raw.name?.substringBeforeLast('.') ?: Links.name(source.url), info?.seconds)
     }
 
-    /** Many files keep their header at the end. Failing to read it only costs the resolution label. */
-    private suspend fun header(url: String, referer: String?, at: Long): Mp4.Info? = try {
+    /** A failed range read can still leave us with a downloadable original. */
+    private suspend fun header(url: String, referer: String?, at: Long): ByteArray? = try {
         http.get(url, referer, mapOf("Range" to "bytes=$at-${at + HEADER_BYTES - 1}"), accept = { it == 206 }) {
-            Mp4.header(it.peek(HEADER_BYTES))
+            it.peek(HEADER_BYTES)
         }
     } catch (_: EngineException) {
         null

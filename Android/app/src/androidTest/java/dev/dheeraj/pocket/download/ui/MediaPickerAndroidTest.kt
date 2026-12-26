@@ -133,7 +133,7 @@ class MediaPickerAndroidTest {
         compose.onNodeWithText("Save · 123 MB").assertIsDisplayed()
         compose.onNodeWithContentDescription("720p", substring = true).performClick()
         compose.onNodeWithText("Audio").performClick()
-        compose.onNodeWithText("Save · 4.3 MB").assertIsDisplayed()
+        compose.onNodeWithText("Save audio · 4.3 MB").assertIsDisplayed()
         compose.onNodeWithContentDescription("Quality").assertDoesNotExist()
         compose.onNodeWithText("Video").performClick()
         compose.onNodeWithText("Save · 18.7 MB").performClick()
@@ -278,7 +278,7 @@ class MediaPickerAndroidTest {
         compose.onNodeWithText("Sintel").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Share Sintel").performClick()
         compose.onNodeWithContentDescription("Options for Sintel").performClick()
-        compose.onNodeWithText("Trim video").performClick()
+        compose.onNodeWithText("Video tools").performClick()
         compose.runOnIdle {
             assertEquals(listOf(
                 "current" to QueueAction.Cancel, "earlier" to QueueAction.Retry, "done" to QueueAction.Open,

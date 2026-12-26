@@ -1,6 +1,7 @@
 package dev.dheeraj.pocket.download.ui
 
 import dev.dheeraj.pocket.download.engine.MediaItem
+import dev.dheeraj.pocket.download.engine.Plan
 import dev.dheeraj.pocket.download.engine.Quality
 import dev.dheeraj.pocket.download.engine.Quality.Kind
 import kotlin.math.roundToInt
@@ -67,10 +68,9 @@ internal class QualityChoice(val level: QualityLevel, val picks: Map<Int, MediaP
             ?.takeIf { it.isFinite() && it > 0 }?.let { "${it.roundToInt()} fps" }
     )
     // The engine briefly keeps a second copy of an exact-size file while finalising it.
-    val spaceRequired = maxOf(size.bytes ?: 0, picks.values.maxOf { pick ->
-        val bytes = pick.quality.bytes ?: 0
-        if (pick.quality.estimated) bytes else bytes.coerceAtMost(Long.MAX_VALUE / 2) * 2
-    })
+    val spaceRequired = maxOf(size.bytes ?: 0, picks.values.maxOf { it.quality.workingBytes })
+    val extractsAudio = picks.values.any { (it.quality.plan as? Plan.File)?.extractAudio == true }
+    val sourceBytes = if (extractsAudio) single?.downloadBytes else null
     val spoken = facts(reading, description, formatDetails, size.spoken)
     val limits: Map<Int, String> = buildMap {
         for ((index, pick) in picks) {

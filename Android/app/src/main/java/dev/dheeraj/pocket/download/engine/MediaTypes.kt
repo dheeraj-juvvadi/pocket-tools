@@ -166,7 +166,12 @@ internal object Qualities {
             .values
             .map { group -> group.minWith(compareBy(::fetchRank, ::playRank, { -(it.bytes ?: 0) })) }
             .sortedWith(compareBy({ it.height ?: 0 }, { it.fps ?: 0.0 }))
-        return best + audios.take(1)
+        // Prefer a dedicated sound track. Otherwise use the smallest source that carries AAC.
+        val sound = audios.minWithOrNull(compareBy(
+            { (it.plan as? Plan.File)?.extractAudio == true },
+            { (it.plan as? Plan.File)?.sourceBytes ?: Long.MAX_VALUE },
+        ))
+        return if (sound != null) best + sound else best
     }
 
     /** A single file resumes better and needs no remuxing, so it beats a stream of the same size. */

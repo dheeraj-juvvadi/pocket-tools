@@ -159,7 +159,7 @@ private fun RecordMenu(record: DownloadRecord, action: (QueueAction) -> Unit) {
                 DropdownMenuItem(text = { Text("Open") }, onClick = { choose(QueueAction.Open) })
                 DropdownMenuItem(text = { Text("Share") }, onClick = { choose(QueueAction.Share) })
                 if (record.kind == Kind.VIDEO) {
-                    DropdownMenuItem(text = { Text("Trim video") }, onClick = { choose(QueueAction.Trim) })
+                    DropdownMenuItem(text = { Text("Video tools") }, onClick = { choose(QueueAction.Trim) })
                 }
             }
             DropdownMenuItem(text = { Text("Remove from list") }, onClick = { choose(QueueAction.Remove) })

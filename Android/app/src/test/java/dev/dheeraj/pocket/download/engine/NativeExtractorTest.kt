@@ -25,7 +25,15 @@ class NativeExtractorTest {
         val file = Media.mp4(width = 1280, height = 720, seconds = 90)
         server.file("/My_clip.mp4", "application/octet-stream", file)
         val item = extractor.inspect("${server.url}/My_clip.mp4").items.single()
-        val quality = item.qualities.single()
+        val quality = item.qualities.single { it.kind == Kind.VIDEO }
+        assertEquals(quality, item.defaultQuality)
+        val sound = item.qualities.single { it.kind == Kind.AUDIO }
+        assertEquals("m4a", sound.fileExtension)
+        assertEquals("AAC", sound.codec)
+        assertNull(sound.bytes)
+        assertEquals(file.size.toLong(), sound.downloadBytes)
+        assertEquals(2L * file.size, sound.workingBytes)
+        assertTrue((sound.plan as Plan.File).extractAudio)
         assertEquals("My clip", item.title)
         assertEquals(90.0, item.durationSeconds!!, 0.0)
         assertEquals(listOf("720p", "mp4", "H.264"), listOf(quality.label, quality.fileExtension, quality.codec))
@@ -36,8 +44,27 @@ class NativeExtractorTest {
     @Test
     fun readsAHeaderStoredAtTheEndOfTheFile() = runBlocking {
         server.file("/tail.mp4", "video/mp4", Media.mp4(width = 1080, height = 1920, size = 400_000, headerLast = true))
-        assertEquals("1080p", extractor.inspect("${server.url}/tail.mp4").items.single().qualities.single().label)
+        val item = extractor.inspect("${server.url}/tail.mp4").items.single()
+        assertEquals(listOf("1080p", "Audio"), item.qualities.map { it.label })
+        val probe = requireNotNull(MovieProbe.forItem(item))
+        val buffer = ByteArray(12)
+        assertEquals(4, probe.read(4, buffer, 2, 4))
+        assertEquals("ftyp", String(buffer, 2, 4))
+        assertEquals(-1, probe.read(239_000, buffer, 0, 10))
+        assertEquals(3, probe.read(probe.size - 3, buffer, 0, 12))
+        assertEquals(-1, probe.read(probe.size, buffer, 0, 12))
+        assertEquals(0, probe.read(0, buffer, 0, 0))
         assertEquals(2, server.hits("/tail.mp4"))
+    }
+
+    @Test
+    fun doesNotOfferMissingAudioOrUnverifiedCodecs() = runBlocking {
+        server.file("/silent.mp4", "video/mp4", Media.mp4(audio = null))
+        server.file("/unfamiliar.mp4", "video/mp4", Media.mp4(audio = "fLaC"))
+        for (name in listOf("silent", "unfamiliar")) {
+            val quality = extractor.inspect("${server.url}/$name.mp4").items.single().qualities.single()
+            assertEquals(Kind.VIDEO, quality.kind)
+        }
     }
 
     @Test
@@ -64,7 +91,7 @@ class NativeExtractorTest {
         assertEquals(1, server.requests.size)
 
         val item = extractor.resolve(found.items[0])
-        assertEquals(listOf("360p", "720p"), item.qualities.map { it.label })
+        assertEquals(listOf("360p", "720p", "Audio"), item.qualities.map { it.label })
         assertEquals("720p", item.defaultQuality?.label)
         assertEquals("${server.url}/page", server.requests.last { it.path == "/one-720.mp4" }.headers["referer"])
     }
@@ -75,7 +102,7 @@ class NativeExtractorTest {
         val item = extractor.inspect("${server.url}/page").items.single()
         assertEquals("The film", item.title)
         assertNull(item.playlistIndex)
-        assertEquals("1080p", item.qualities.single().label)
+        assertEquals("1080p", item.qualities.single { it.kind == Kind.VIDEO }.label)
     }
 
     @Test

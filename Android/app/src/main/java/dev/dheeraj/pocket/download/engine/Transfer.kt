@@ -26,7 +26,7 @@ internal class Transfer(
             is Plan.Dash -> listOfNotNull(plan.video, plan.audio).size
             is Plan.Site -> plan.formats.size
         }
-        val tally = Tally(quality.bytes, parts, clock, report)
+        val tally = Tally(quality.downloadBytes, parts, clock, report)
         val soundOnly = quality.kind == Quality.Kind.AUDIO
         val tracks = when (plan) {
             is Plan.File -> {
@@ -94,6 +94,12 @@ internal class Transfer(
             }
         }
         val single = tracks.video ?: tracks.audio ?: throw EngineException(EngineError.UNKNOWN, "No output")
+        if ((quality.plan as? Plan.File)?.extractAudio == true) {
+            // Never hand back a video named .m4a if the server changed the file or remuxing failed.
+            return muxer.combine(null, single, folder, progress).also {
+                if (single.delete()) File(single.path + ".meta").delete()
+            }
+        }
         val container = MediaTypes.sniff(single.inputStream().use { input -> ByteArray(1024).let { it.copyOf(maxOf(0, input.read(it))) } })
         // Transport streams and fragments play in few gallery apps, so they are rewrapped into a plain file.
         val loose = container == "ts" || container == "mp4" && Mp4.isFragmented(single) || container == "aac" && quality.plan !is Plan.File
@@ -119,9 +125,8 @@ internal class Transfer(
     /** Joining tracks and copying to Downloads both briefly need room for a second copy. */
     private fun requireSpace(quality: Quality, folder: File) {
         onDisk(folder.parentFile) { if (!folder.isDirectory && !folder.mkdirs()) throw java.io.IOException("No folder") }
-        val bytes = quality.bytes ?: return
+        val need = quality.workingBytes.takeIf { it > 0 } ?: return
         val have = folder.listFiles().orEmpty().sumOf { it.length() }
-        val need = if (quality.estimated) bytes else bytes * 2
         if (need - have > folder.usableSpace) throw EngineException(EngineError.NO_SPACE)
     }
 

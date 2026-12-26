@@ -322,7 +322,15 @@ private fun SelectionNote(session: PickerSession, choice: QualityChoice, audioMi
     val shortSide = minOf(screen.width, screen.height)
     val note = facts(
         if (audioMissing) "Audio alone isn’t available for this selection." else null,
-        if (choice.size.bytes == null) "Size unknown" else null,
+        when {
+            choice.extractsAudio -> {
+                val size = choice.sourceBytes?.let { " (${formatBytes(it)})" }.orEmpty()
+                if (choice.picks.size == 1) "Downloads the video$size and saves only the sound."
+                else "Downloads the source videos to save their sound."
+            }
+            choice.size.bytes == null -> "Size unknown"
+            else -> null
+        },
         if (choice.limits.isNotEmpty()) choice.consequence(session.choices, shortSide) else null
     )
     if (note.isNotEmpty() || session.choices.any { it.limits.isNotEmpty() || it.size.bytes == null }) {
@@ -347,6 +355,7 @@ private fun SaveBar(session: PickerSession, save: () -> Unit, compact: Boolean) 
         session.saving -> "Saving…"
         session.selected.size > 1 -> "Save ${session.selected.size}"
         session.wantsAudio && choice?.level?.kind == Kind.VIDEO -> "Save video"
+        choice?.level?.kind == Kind.AUDIO -> "Save audio"
         else -> "Save"
     }
     val button = facts(verb, choice?.size?.takeIf { it.bytes != null && !session.saving }?.label)

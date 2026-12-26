@@ -50,6 +50,13 @@ data class Quality(
     val plan: Plan,
 ) {
     enum class Kind { VIDEO, AUDIO }
+
+    /** An extracted soundtrack is smaller than the source file that must first arrive on disk. */
+    internal val downloadBytes: Long? get() = (plan as? Plan.File)?.sourceBytes ?: bytes
+    internal val workingBytes: Long get() {
+        val source = downloadBytes?.coerceAtLeast(0L) ?: return 0
+        return if (estimated) source else source.coerceAtMost(Long.MAX_VALUE / 2) * 2
+    }
 }
 
 /** Where an item's media is read from. */
@@ -67,7 +74,9 @@ data class MediaSource(
 
 /** How the bytes of a [Quality] are fetched. */
 sealed interface Plan {
-    data class File(val url: String, val referer: String?) : Plan
+    data class File(
+        val url: String, val referer: String?, val extractAudio: Boolean = false, val sourceBytes: Long? = null,
+    ) : Plan
     data class Hls(val video: String?, val audio: String?, val referer: String?) : Plan
     data class Dash(val manifest: String, val video: String?, val audio: String?, val referer: String?) : Plan
     data class Site(val url: String, val index: Int?, val formats: List<String>) : Plan

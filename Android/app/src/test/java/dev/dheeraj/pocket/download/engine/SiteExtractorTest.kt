@@ -139,7 +139,7 @@ class SiteExtractorTest {
             server.file("/v.mp4", "video/mp4", Media.mp4()).text("/page", "text/html", "<video src=v.mp4></video>").text("/none", "text/html", "<p>")
             val native = NativeExtractor(Http(), MuxSupport(36))
             val unknown = FakeYtDlp.error("ERROR: [generic] Unsupported URL: x")
-            assertEquals("1080p", LinkExtractor(native, extractor(unknown)).inspect("${server.url}/page").items.single().qualities.single().label)
+            assertEquals("1080p", LinkExtractor(native, extractor(unknown)).inspect("${server.url}/page").items.single().defaultQuality?.label)
             assertFails(EngineError.PROTECTED) { LinkExtractor(native, extractor(FakeYtDlp.error("ERROR: This video is DRM protected"))).inspect("${server.url}/page") }
             assertFails(EngineError.NO_MEDIA) { LinkExtractor(native, extractor(unknown)).inspect("${server.url}/none") }
             assertFails(EngineError.NEEDS_FULL_EDITION) { LinkExtractor(native, null).inspect("${server.url}/none") }

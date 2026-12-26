@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.dheeraj.pocket.BuildConfig
+import dev.dheeraj.pocket.download.ui.MediaArtwork
 import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -159,6 +160,30 @@ class EngineAndroidTest {
     @Test fun refusesTracksThatShareNoContainer() = runBlocking<Unit> {
         fails(EngineError.COMBINE_FAILED) { muxer.combine(file("v.webm", SampleMedia.vp9), file("a.mp4", SampleMedia.audio), folder) {} }
         assertEquals(setOf("v.webm", "a.mp4"), folder.list()!!.toSet())
+    }
+
+    @Test fun showsAPosterThenSavesJustTheSoundFromADirectMovie() = runBlocking<Unit> {
+        val bytes = InstrumentationRegistry.getInstrumentation().context.assets.open("colour-test.mp4").use { it.readBytes() }
+        server.page("/direct.mp4", "video/mp4", bytes)
+        val http = Http()
+        val item = NativeExtractor(http, support).inspect("${server.url}/direct.mp4").items.single()
+        if (Build.VERSION.SDK_INT >= 27) {
+            val frame = requireNotNull(MediaArtwork.firstFrame(requireNotNull(MovieProbe.forItem(item))))
+            try {
+                assertTrue(frame.width in 8..920 && frame.height in 8..760)
+                assertNotEquals(frame.getPixel(3, 3), frame.getPixel(frame.width - 4, 3))
+            } finally {
+                frame.recycle()
+            }
+        }
+        val choice = item.qualities.single { it.kind == Quality.Kind.AUDIO }
+        val transfer = Transfer(http, FileFetcher(http), PieceFetcher(http), null, muxer)
+        val out = transfer.run(choice, folder) {}
+        assertEquals("m4a", out.extension)
+        val sound = tracks(out).single()
+        assertEquals("audio/mp4a-latm", sound.type)
+        assertTrue(sound.samples > 5)
+        assertEquals(listOf(out.name), folder.list()!!.toList())
     }
 
     @Test fun readsPagesManifestsAndHistoryWithAndroidsParsers() = runBlocking<Unit> {
