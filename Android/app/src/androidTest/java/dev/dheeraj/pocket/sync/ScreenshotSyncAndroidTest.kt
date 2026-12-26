@@ -91,12 +91,12 @@ class ScreenshotSyncAndroidTest {
             saved = uri
             assertEquals(shot.hash,resolver.openInputStream(uri)!!.use { Shot.hash(it).first })
             assertEquals(uri,folder.existing(shot) {})
-            ShotLedger(app,dbName).use { db ->
+            ShotLedger(app,dbName).useLedger { db ->
                 db.stamp(phone,shot)
                 db.note("Mac A",shot,1,uri)
                 db.note("Mac A",shot,1,uri)
             }
-            ShotLedger(app,dbName).use { db ->
+            ShotLedger(app,dbName).useLedger { db ->
                 assertEquals(shot.hash, db.cachedBatch(listOf(phone))[phone.uri.toString()])
                 assertTrue(db.cachedBatch(listOf(phone.copy(date=phone.date+1))).isEmpty())
                 assertEquals(setOf(shot.hash),db.known("Mac A",listOf(shot.hash)))

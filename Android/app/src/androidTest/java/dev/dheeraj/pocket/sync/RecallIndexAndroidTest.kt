@@ -30,7 +30,7 @@ class RecallIndexAndroidTest {
             .put("clips",JSONArray().put(JSONObject().put("time",3).put("text","intro"))
                 .put(JSONObject().put("time",16).put("text","compressing the pdf")))
         try {
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val db = ledger.writableDatabase
                 val rows = JSONArray().put(first).put(second)
                 assertEquals(2,RecallIndex.ingest(db,"test",rows))
@@ -38,7 +38,7 @@ class RecallIndexAndroidTest {
                 ledger.note("test",Shot(0,hash,100,10,"png"),1,Uri.parse("content://test/receipt"))
                 assertEquals(0,RecallIndex.count(db,"other"))
             }
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val db = ledger.writableDatabase
                 fun query(text: String) = RecallIndex.find(db,"test",text)
                 assertEquals(2,query("today").items.size)
@@ -73,7 +73,7 @@ class RecallIndexAndroidTest {
 
     @Test fun failedTransactionAndForgedPageNeverBecomeResults() {
         try {
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val db = ledger.writableDatabase
                 val row = item(hash,"Test","Order on my phone","Shopping")
                 val bad = row.toString().let(::JSONObject).put("hash","invalid")

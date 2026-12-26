@@ -26,7 +26,7 @@ class MediaCatalogAndroidTest {
 
     @Test fun saveAllReusesOnlyScreenshotsReceivedFromThisMac() {
         try {
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val pin = "paired"
                 val catalog = MediaCatalog(ledger.writableDatabase,slot,pin)
                 val existing = Uri.parse("content://test/screenshot")
@@ -63,7 +63,7 @@ class MediaCatalogAndroidTest {
     @Test fun stagedManifestsRecoverAcrossRestartsAndNeverDeletePeerCopies() {
         try {
             val origins = (1..600).map { make(it) }
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val catalog = MediaCatalog(ledger.writableDatabase,slot)
                 assertEquals(0,catalog.counts().local)
                 catalog.reconcile { emit -> origins.forEach(emit) }
@@ -95,7 +95,7 @@ class MediaCatalogAndroidTest {
                 assertEquals(1,catalog.counts().pending)
                 catalog.progress(first.id,2048,first.size)
             }
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val catalog = MediaCatalog(ledger.writableDatabase,slot)
                 val wanted = catalog.requests().single()
                 assertEquals(2048L,wanted.offset)
@@ -115,7 +115,7 @@ class MediaCatalogAndroidTest {
     }
 
     @Test fun originalResumesInTheSameHiddenMediaStoreRowAndAppearsOnlyWhenComplete() {
-        if (Build.VERSION.SDK_INT < 29) return
+        org.junit.Assume.assumeTrue(Build.VERSION.SDK_INT >= 29)
         val image = Bitmap.createBitmap(20,20,Bitmap.Config.ARGB_8888)
         image.eraseColor(Color.BLUE)
         val stream = ByteArrayOutputStream()
@@ -128,7 +128,7 @@ class MediaCatalogAndroidTest {
         val saved = slot + "/" + item.id
         var uri: Uri? = null
         try {
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val catalog = MediaCatalog(ledger.writableDatabase,slot)
                 catalog.ingest(listOf(item))
                 catalog.request(item.id)
@@ -144,7 +144,7 @@ class MediaCatalogAndroidTest {
                     assertEquals(1,it.getInt(0))
                 }
             }
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val catalog = MediaCatalog(ledger.writableDatabase,slot)
                 val receiver = MediaReceiver(app,catalog)
                 val pending = catalog.requests().single()
@@ -172,7 +172,7 @@ class MediaCatalogAndroidTest {
     }
 
     @Test fun legacyGalleryPublishesOnlyCompletedMedia() {
-        if (Build.VERSION.SDK_INT != 28) return
+        org.junit.Assume.assumeTrue(Build.VERSION.SDK_INT == 28)
         val test = InstrumentationRegistry.getInstrumentation()
         test.uiAutomation.grantRuntimePermission(app.packageName,android.Manifest.permission.READ_EXTERNAL_STORAGE)
         test.uiAutomation.grantRuntimePermission(app.packageName,android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -185,7 +185,7 @@ class MediaCatalogAndroidTest {
         val entry = MediaEntry(token(),"Pocket test.jpg","photo",raw.size.toLong(),System.currentTimeMillis(),1)
         var result: Uri? = null
         try {
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val media = MediaCatalog(ledger.writableDatabase,slot)
                 val receiver = MediaReceiver(app,media)
                 media.ingest(listOf(entry))
@@ -204,7 +204,7 @@ class MediaCatalogAndroidTest {
 
     @Test fun malformedAndStaleFilesCannotChangeTheIndex() {
         try {
-            ShotLedger(app,name).use { ledger ->
+            ShotLedger(app,name).useLedger { ledger ->
                 val catalog = MediaCatalog(ledger.writableDatabase,slot)
                 val video = make(2).item.copy(seq=1L)
                 val invalid = video.copy(name="../../a.mp4")
