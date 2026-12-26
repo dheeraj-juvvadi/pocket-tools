@@ -42,6 +42,7 @@ jobs:
 
       - name: Verify offline relay, sorting, recovery and model budgets
         run: |
+          python3 -B scripts/ci/test_device_retry.py
           python3 -m venv "$RUNNER_TEMP/relay"
           "$RUNNER_TEMP/relay/bin/python" -m pip install --only-binary=:all: -r Relay/requirements.txt
           "$RUNNER_TEMP/relay/bin/python" -B -m unittest discover -v -s Relay -p 'test_*.py'
@@ -100,7 +101,8 @@ jobs:
               ScreenshotSyncAndroidTest RecallIndexAndroidTest MediaCatalogAndroidTest
               AgendaPlaybackTest PhotoDeliveryAndroidTest LegacyReceiptAndroidTest
               PhoneDigestAndroidTest PhotoSaveAndroidTest MediaPagingAndroidTest
-              GalleryRenderingAndroidTest
+              GalleryRenderingAndroidTest calendarRollsAcrossTheYearAndKeepsUndatedRequests
+              readyMenuExplainsTheCloudScheduleAndShowsTheNextCheck
           - suite: tools
             filter: notPackage
             required: >-
@@ -138,7 +140,7 @@ jobs:
           working-directory: Android
           script: bash ../scripts/ci/device-tests.sh ${{ matrix.filter }}
 
-      - name: Fail immediately unless the device disappeared before the first result
+      - name: Fail unless the emulator disconnected without a test failure
         if: steps.device.outcome == 'failure'
         run: bash scripts/ci/device-tests.sh check-retry
 
