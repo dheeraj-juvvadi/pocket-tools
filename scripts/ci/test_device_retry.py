@@ -21,6 +21,13 @@ class DisconnectTests(unittest.TestCase):
             self.assertTrue(lost_emulator(disconnected(count)))
         self.assertTrue(lost_emulator(disconnected().replace("device offline","device 'emulator-5554' not found")))
 
+    def test_gradle_may_repeat_only_the_current_task_heading_after_progress(self):
+        heading="> Task :app:connectedLiteDebugAndroidTest"
+        report=disconnected().replace("example.Suite",heading+"\n\nexample.Suite")
+        self.assertTrue(lost_emulator(report))
+        for other in ("Unexpected failure", heading + " FAILED", "> Task :app:assembleLiteDebug", heading + "\nError"):
+            self.assertFalse(lost_emulator(report.replace(heading,other)),other)
+
     def test_real_failure_wins_even_if_the_emulator_also_disappears(self):
         for detail in ("java.lang.AssertionError", "AssertionFailedError", "FATAL EXCEPTION",
                        "Process crashed", "Test timed out", "INSTRUMENTATION_STATUS_CODE: -2",

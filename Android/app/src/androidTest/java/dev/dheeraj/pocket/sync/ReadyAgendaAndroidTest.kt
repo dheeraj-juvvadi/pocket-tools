@@ -1,8 +1,5 @@
 package dev.dheeraj.pocket.sync
 
-import android.content.ContentValues
-import android.os.Build
-import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Surface
@@ -13,28 +10,21 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.dheeraj.pocket.PocketFile
 import dev.dheeraj.pocket.PocketStore
 import dev.dheeraj.pocket.ui.HomeTabs
 import dev.dheeraj.pocket.ui.PocketTheme
-import dev.dheeraj.pocket.ui.ViewerActivity
-import dev.dheeraj.pocket.ui.viewerIntent
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
-import java.util.UUID
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class AgendaPlaybackTest {
+class ReadyAgendaAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val runner=InstrumentationRegistry.getInstrumentation()
-    private val app=runner.targetContext
     private val inspect get()=InstrumentationRegistry.getArguments().getString("inspectAgenda")
     private val now=LocalDate.now()
     private fun example(index: Int,day: LocalDate?,kind: FileKind,title: String): ReadyCard {
@@ -93,13 +83,14 @@ class AgendaPlaybackTest {
     }
 
     @Test fun readyMenuExplainsTheCloudScheduleAndShowsTheNextCheck() {
+        var opened: String? = null
         val nowSeconds=System.currentTimeMillis()/1000
         val view=ReadyView(items=cards(),paired=true,available=true,sources=listOf("Gmail","WhatsApp"),
             updated=nowSeconds,checked=nowSeconds,nextCheck=nowSeconds+18_000L)
         compose.setContent {
             PocketTheme(dark=inspect!="light") {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    ReadyBoard(viewModel<PocketStore>(),{},{},view,SyncState(anywhere=true))
+                    ReadyBoard(viewModel<PocketStore>(),{ opened=it },{},view,SyncState(anywhere=true))
                 }
             }
         }
@@ -110,44 +101,11 @@ class AgendaPlaybackTest {
             compose.waitUntil(120000) {
                 compose.onAllNodesWithText("Sonnet 5.6 · Every 5 hours").fetchSemanticsNodes().isEmpty()
             }
+            return
         }
-    }
-
-    @Test fun localVideoUsesTheSamePlayerAsTheGallery() {
-        assumeTrue(Build.VERSION.SDK_INT>=29)
-        val resolver=app.contentResolver
-        val uri=checkNotNull(resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME,"Pocket-"+UUID.randomUUID()+".mp4")
-            put(MediaStore.MediaColumns.MIME_TYPE,"video/mp4")
-            put(MediaStore.MediaColumns.IS_PENDING,1)
-        }))
-        try {
-            runner.context.assets.open("portrait-test.mp4").use { input ->
-                checkNotNull(resolver.openOutputStream(uri)).use { input.copyTo(it) }
-            }
-            val sample=PocketFile(uri,"Clip.mp4","video/mp4",System.currentTimeMillis())
-            val intent=app.viewerIntent(sample)
-            assertEquals(ViewerActivity::class.java.name,intent.component?.className)
-            assertEquals(uri,intent.data)
-            val entry=MediaEntry(token(),"Clip.mp4","video",200000,System.currentTimeMillis(),1)
-            val list=OpenPhotos(listOf(MediaTile(entry,local=uri)),0,1,0,false)
-            var closed=false
-            compose.setContent {
-                PocketTheme(dark=true) {
-                    PhotoViewer(list,SiftSync.get(app),{ closed=true },{ error("Unexpected external viewer") })
-                }
-            }
-            compose.waitUntil(15000) {
-                compose.onAllNodesWithContentDescription("Video playing").fetchSemanticsNodes().isNotEmpty()
-            }
-            compose.onNodeWithContentDescription("Pause").performClick()
-            compose.onNodeWithContentDescription("Video paused").assertExists()
-            compose.onNodeWithContentDescription("Video position").assertExists()
-            val mute=if (compose.onAllNodesWithContentDescription("Mute").fetchSemanticsNodes().isEmpty()) "Unmute" else "Mute"
-            compose.onNodeWithContentDescription(mute).performClick()
-            compose.onNodeWithContentDescription(if (mute=="Mute") "Unmute" else "Mute").assertExists()
-            compose.onNodeWithContentDescription("Close video").performClick()
-            compose.runOnIdle { assertTrue(closed) }
-        } finally { resolver.delete(uri,null,null) }
+        // Finish the popup's lifecycle before the activity is torn down.
+        compose.onNodeWithText("Sync settings").performClick()
+        compose.onNodeWithText("Next check ",substring=true).assertDoesNotExist()
+        compose.runOnIdle { assertEquals("sift",opened) }
     }
 }

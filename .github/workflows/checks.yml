@@ -99,9 +99,10 @@ jobs:
             filter: package
             required: >-
               ScreenshotSyncAndroidTest RecallIndexAndroidTest MediaCatalogAndroidTest
-              AgendaPlaybackTest PhotoDeliveryAndroidTest LegacyReceiptAndroidTest
+              GalleryVideoAndroidTest PhotoDeliveryAndroidTest LegacyReceiptAndroidTest
               PhoneDigestAndroidTest PhotoSaveAndroidTest MediaPagingAndroidTest
-              GalleryRenderingAndroidTest calendarRollsAcrossTheYearAndKeepsUndatedRequests
+              GalleryRenderingAndroidTest ReadyAgendaAndroidTest
+              localVideoUsesTheSamePlayerAsTheGallery calendarRollsAcrossTheYearAndKeepsUndatedRequests
               readyMenuExplainsTheCloudScheduleAndShowsTheNextCheck
           - suite: tools
             filter: notPackage
