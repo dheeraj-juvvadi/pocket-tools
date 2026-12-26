@@ -13,6 +13,7 @@ internal class LiveScreenshots(private val context: Context, private val folder:
     suspend fun listen(
         link: () -> SiftLink?, unmetered: () -> Boolean, busy: () -> Boolean,
         version: () -> String?, refresh: suspend () -> Unit, pending: () -> Boolean = { false },
+        localRefresh: suspend () -> Unit = {}, acceptAnswer: () -> Boolean = { false },
     ) = coroutineScope {
         val changes = Channel<Unit>(Channel.CONFLATED)
         val observer = object : ContentObserver(null) {
@@ -22,7 +23,11 @@ internal class LiveScreenshots(private val context: Context, private val folder:
         runCatching { resolver.registerContentObserver(folder.children, true, observer) }
         runCatching { resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer) }
         if (folder.allMedia) runCatching { resolver.registerContentObserver(PhoneMedia.movies,true,observer) }
+        val connected = link() != null
+        fun incoming(name: String) = MediaFlow.incoming(name) ||
+            (name == VisionPacket.ANSWER && acceptAnswer())
         val gallery = launch {
+            if (!connected) return@launch
             // Direct screenshot watches can sleep for 45 s. Keep checking for
             // encrypted library pages while that separate connection is idle.
             while (isActive) {
@@ -35,7 +40,7 @@ internal class LiveScreenshots(private val context: Context, private val folder:
                 }
                 if (busy() || !unmetered() || (version() == null && !pending())) continue
                 try {
-                    if (pending() || AzureMailbox(relay) { ensureActive() }.open().list().keys.any(MediaFlow::incoming))
+                    if (pending() || AzureMailbox(relay) { ensureActive() }.open().list().keys.any(::incoming))
                         changes.trySend(Unit)
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { delay(15_000L) }
@@ -58,7 +63,7 @@ internal class LiveScreenshots(private val context: Context, private val folder:
                             // to switch back to direct Wi-Fi after a network change.
                             val discover = mac.addresses.isNotEmpty() && System.currentTimeMillis() - lastDiscovery > 90_000
                             if (discover) lastDiscovery = System.currentTimeMillis()
-                            if (discover || queue.keys.any(MediaFlow::incoming))
+                            if (discover || queue.keys.any(::incoming))
                                 changes.trySend(Unit)
                         }
                     } else if (last == null) {
@@ -87,7 +92,8 @@ internal class LiveScreenshots(private val context: Context, private val folder:
                 while (busy()) delay(500)
                 // Conflation leaves at most one queued signal from this burst.
                 changes.tryReceive()
-                if (unmetered()) refresh()
+                if (connected && unmetered()) refresh()
+                else if (folder.allMedia) localRefresh()
             }
         } finally {
             watching.cancel()

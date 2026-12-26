@@ -135,7 +135,10 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
                 db.execSQL("CREATE TRIGGER "+fts+"_remove AFTER DELETE ON "+table+
                     " BEGIN DELETE FROM "+fts+" WHERE docid=OLD.rowid; END")
             }
-            db.execSQL("""CREATE TRIGGER IF NOT EXISTS remote_fts_terms AFTER INSERT ON media_terms BEGIN
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS local_fts_terms AFTER INSERT ON media_terms WHEN NEW.slot='' BEGIN
+                 UPDATE local_fts SET terms=NEW.words WHERE docid=(SELECT seq FROM media_origins
+                     WHERE id=NEW.id AND gone=0); END""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS remote_fts_terms AFTER INSERT ON media_terms WHEN NEW.slot<>'' BEGIN
                  UPDATE remote_fts SET terms=NEW.words WHERE docid=(SELECT rowid FROM media_remote
                      WHERE slot=NEW.slot AND id=NEW.id AND gone=0); END""")
             db.execSQL("CREATE TRIGGER IF NOT EXISTS remote_fts_state AFTER UPDATE OF gone ON media_remote "+

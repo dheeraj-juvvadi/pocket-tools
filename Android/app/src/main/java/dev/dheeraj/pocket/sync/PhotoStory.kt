@@ -12,6 +12,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +40,15 @@ internal suspend fun SiftSync.photoStories(mac: Boolean,plans: List<PhotoCollect
         if (tiles.isEmpty()) null else PhotoStory(plan,tiles)
     }
 
+/** Only the exposed frames are ranked. Opening the collection or swiping a
+ * cover still uses every match in date order. */
+internal fun PhotoStory.covers(): List<MediaTile> {
+    val choices = tiles.sortedByDescending { it.coverRank() }.take(4)
+    // The two wider cuts in the four-photo treatment are diagonally opposed.
+    return if (plan.layout == "grid" && choices.size == 4)
+        listOf(choices[0], choices[2], choices[3], choices[1]) else choices
+}
+
 /** Actual matches are the covers. The caption opens the collection, and a
  * tap on any of the exposed frames opens that photograph directly. */
 @Composable
@@ -52,7 +62,7 @@ internal fun StoryDeck(stories: List<PhotoStory>, sync: SiftSync, modifier: Modi
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
             items(stories, key = { it.plan.id }) { story ->
                 Box(Modifier.width(width).height(136.dp).clip(RoundedCornerShape(14.dp))) {
-                    PhotoFrames(story.tiles, story.plan.layout, sync, Modifier.matchParentSize()) { open(story, it) }
+                    PhotoFrames(remember(story) { story.covers() }, story.plan.layout, sync, Modifier.matchParentSize()) { open(story, it) }
                     Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .78f))))
                         .clickable(role = Role.Button, onClickLabel = "See collection") { show(story) }

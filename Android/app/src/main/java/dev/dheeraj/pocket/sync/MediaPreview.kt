@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -352,9 +353,10 @@ private fun ViewerPages(photos: OpenPhotos, sync: SiftSync, close: () -> Unit, o
             }
         }
         AnimatedVisibility(chrome, Modifier.align(Alignment.TopCenter), enter = fadeIn(tween(120)), exit = fadeOut(tween(140))) {
-            Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .82f), Color.Transparent)))
+            Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = .84f), .69f to Color.Black.copy(alpha = .71f), 1f to Color.Transparent))
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(start = 4.dp, end = 16.dp, bottom = 16.dp).heightIn(min = 60.dp),
+                .padding(start = 4.dp, end = 16.dp, bottom = 38.dp).heightIn(min = 60.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(close) { Icon(Icons.Outlined.Close, if (movie) "Close video" else "Close photo", tint = Color.White) }
                 if (tile != null) {
@@ -370,7 +372,7 @@ private fun ViewerPages(photos: OpenPhotos, sync: SiftSync, close: () -> Unit, o
         }
         if (tile != null) key(tile.item.id) {
             Box(Modifier.align(Alignment.BottomCenter)) {
-                ViewerActions(tile, state, sync, media, loading, problem, { retry++ }, { problem = it },
+                ViewerActions(tile, state, sync, media, local, loading, problem, { retry++ }, { problem = it },
                     close, open, chrome, { bottom = it }, { usingActions = it })
             }
         }
@@ -405,13 +407,14 @@ private fun RowScope.ViewerTool(title: String,icon: ImageVector,action: ()->Unit
         verticalArrangement=Arrangement.Center) {
         Icon(icon,null,Modifier.size(23.dp),tint=Color.White)
         Spacer(Modifier.height(4.dp))
-        Text(title,color=Color.White,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+        Text(title,color=Color.White,style=MaterialTheme.typography.labelMedium,maxLines=2,
+            textAlign=androidx.compose.ui.text.style.TextAlign.Center,overflow=TextOverflow.Ellipsis)
     }
 }
 
 /** Everything here works on the file itself, inside Pocket. Sharing uses Android's own sheet. */
 @Composable
-private fun LocalTools(tile: MediaTile,uri: Uri,close: ()->Unit,open: (Uri)->Unit) {
+private fun LocalTools(tile: MediaTile,uri: Uri,close: ()->Unit,open: (Uri)->Unit,save: () -> Unit) {
     val context=LocalContext.current
     val tool=LocalPhotoTool.current
     val movie=tile.item.kind=="video"
@@ -427,12 +430,13 @@ private fun LocalTools(tile: MediaTile,uri: Uri,close: ()->Unit,open: (Uri)->Uni
             context.openFile(PocketFile(uri,tile.item.name,if (movie) "video/*" else "image/*",tile.item.date),share=true)
         }
         if (movie || tool!=null) ViewerTool("All tools",Icons.Outlined.GridView) { close(); open(uri) }
+        if (!movie) ViewerTool("Save", Icons.Outlined.Download, save)
     }
 }
 
 @Composable
 private fun ViewerActions(
-    tile: MediaTile, state: SyncState, sync: SiftSync, data: PreviewData?, loading: Boolean,
+    tile: MediaTile, state: SyncState, sync: SiftSync, data: PreviewData?, local: ImageBitmap?, loading: Boolean,
     problem: String?, retry: () -> Unit, report: (String?) -> Unit, close: () -> Unit, open: (Uri) -> Unit,
     visible: Boolean, measured: (Int) -> Unit, interacting: (Boolean) -> Unit,
 ) {
@@ -447,6 +451,12 @@ private fun ViewerActions(
     var savedTier by remember { mutableStateOf<Boolean?>(null) }
     val saved = data != null && savedTier == data.less
     var confirm by remember { mutableStateOf(false) }
+    var savingPhoto by rememberSaveable(file.id) { mutableStateOf(false) }
+    fun openSave() {
+        if (working) return
+        touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        savingPhoto = true
+    }
     var tools by remember { mutableStateOf(false) }
     var hadOriginal by remember { mutableStateOf(tile.saved != null) }
     LaunchedEffect(tile.saved) {
@@ -487,13 +497,25 @@ private fun ViewerActions(
         if (it != null) save(pending, it)
         pending = null
     }
-    val occupied = tools || confirm || working || pending != null
+    fun savePreview() {
+        tools = false
+        if (working || saved || data == null) return
+        if (Build.VERSION.SDK_INT >= 29) save(data, null)
+        else {
+            pending = data
+            picker.launch(file.name.substringBeforeLast('.').take(60) + "-preview." + data.ext)
+        }
+    }
+    val occupied = tools || confirm || working || pending != null || savingPhoto
     LaunchedEffect(occupied) { interacting(occupied) }
     AnimatedVisibility(visible || occupied, enter = fadeIn(tween(120)), exit = fadeOut(tween(140))) {
-        Column(Modifier.fillMaxWidth().onSizeChanged { measured(it.height) }
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .83f), Color.Black.copy(alpha = .9f))))
+        // Keep the transport above the actions, regardless of the decorative fade.
+        val fade = with(LocalDensity.current) { 28.dp.roundToPx() }
+        Column(Modifier.fillMaxWidth().onSizeChanged { measured((it.height - fade).coerceAtLeast(0)) }
+            .background(Brush.verticalGradient(0f to Color.Transparent, .26f to Color.Black.copy(alpha = .72f),
+                .7f to Color.Black.copy(alpha = .84f), 1f to Color.Black.copy(alpha = .93f)))
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-            .padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            .padding(horizontal = 12.dp).padding(top = 40.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             val caption = when {
                 working -> "Preparing preview…"
                 problem != null -> problem
@@ -518,7 +540,7 @@ private fun ViewerActions(
                 }
             }
             if (uri != null) {
-                Box(Modifier.widthIn(max = 640.dp)) { LocalTools(tile, uri, close, open) }
+                Box(Modifier.widthIn(max = 640.dp)) { LocalTools(tile, uri, close, open, ::openSave) }
             } else {
                 if (tile.wanted > 0 && tile.offset > 0 && file.size > 0) LinearProgressIndicator(
                     progress = { (tile.offset.toFloat() / file.size).coerceIn(0f, 1f) },
@@ -536,35 +558,33 @@ private fun ViewerActions(
                                     DropdownMenuItem(text = { Text("Edit preview") }, onClick = { use("photo") })
                                     DropdownMenuItem(text = { Text("Fit to size") }, onClick = { use("fit") })
                                 }
+                                if (!movie) DropdownMenuItem(text = { Text(if (saved) "Preview saved" else "Save preview") },
+                                    enabled = !working && !saved, onClick = ::savePreview)
                                 DropdownMenuItem(text = { Text("All tools") }, onClick = { use(null) })
                             }
                         }
-                        ViewerTool(if (saved) "Saved" else "Save copy",
-                            if (saved) Icons.Outlined.Check else Icons.Outlined.Download) {
-                            if (!working && !saved) {
-                                if (Build.VERSION.SDK_INT >= 29) save(data, null)
-                                else {
-                                    pending = data
-                                    picker.launch(file.name.substringBeforeLast('.').take(60) + "-preview." + data.ext)
-                                }
-                            }
-                        }
+                        if (movie) ViewerTool(if (saved) "Saved" else "Save copy",
+                            if (saved) Icons.Outlined.Check else Icons.Outlined.Download, ::savePreview)
                     }
+                    if (!movie) ViewerTool("Save", Icons.Outlined.Download, ::openSave)
                     if (tile.wanted > 0) ViewerTool("Cancel", Icons.Outlined.Close) { sync.saveOriginal(file.id, cancel = true) }
-                    else ViewerTool(when {
+                    else if (movie) ViewerTool(when {
                         tile.wanted < 0 -> "Retry original"
                         data != null -> "Original"
-                        movie -> "Get full video"
-                        else -> "Save original"
+                        else -> "Get full video"
                     }, Icons.Outlined.CloudDownload) { confirm = true }
                 }
             }
         }
     }
+    if (savingPhoto && !movie) PhotoSaveSheet(tile, sync::usePreview, data, local, state.mobile,
+        onDismiss = { savingPhoto = false },
+        onRequestOriginal = { savingPhoto = false; confirm = true })
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(if (movie) "Get the full video?" else "Save the original?") },
         text = { Text((if (file.size > 0) formatBytes(file.size) + " from your Mac. " else "The full file comes from your Mac. ") +
-            (if (state.mobile) "Mobile data may be used. " else "The transfer waits for Wi-Fi. ") + "Sift needs to be online.") },
+            (if (state.mobile) "Mobile data charges may apply. " else "The transfer waits for Wi-Fi. ") +
+            "Keep your Mac online with Sift running.") },
         confirmButton = { TextButton({ confirm = false; sync.saveOriginal(file.id) }) { Text(if (movie) "Get video" else "Save original") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
 }

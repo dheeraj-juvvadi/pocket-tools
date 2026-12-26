@@ -292,6 +292,8 @@ def main():
     worker = Work(host.desk,Sorter("sorting.sqlite",PersonalClaude()))
     from ready import Ready
     ready = Ready(host)
+    from phone_vision import PhoneVision
+    mobile=PhoneVision(host)
     from photo_index import PhotoWorker
     import threading
     search=PhotoWorker(host)
@@ -304,6 +306,10 @@ def main():
                     ready.run()
                 except Exception as exc:
                     print("Ready retry",type(exc).__name__,flush=True)
+                try:
+                    mobile.run()
+                except Exception as exc:
+                    print("Phone preview retry",type(exc).__name__,flush=True)
         except Exception as err:
             print("Retry",type(err).__name__,flush=True)
             delay = 45

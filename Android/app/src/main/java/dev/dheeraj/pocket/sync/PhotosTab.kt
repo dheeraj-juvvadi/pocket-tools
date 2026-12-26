@@ -66,6 +66,14 @@ internal class PhotoWindow(val shelf: MediaShelf=MediaShelf(),val first: Int=0) 
     fun at(index: Int) = shelf.items.getOrNull(index - first)
 }
 
+/** A sync can insert items between pointer down and release. Resolve only
+ * inside the current bounded page, never open the new occupant of that slot. */
+internal fun List<MediaTile>.pressedIndex(index: Int, id: String, first: Int): Int? {
+    if (getOrNull(index - first)?.item?.id == id) return index
+    val match = indexOfFirst { it.item.id == id }
+    return if (match < 0) null else first + match
+}
+
 internal const val PHOTO_PAGE = 48
 private const val WINDOW = PHOTO_PAGE*3
 internal const val PHOTO_MATCHES = 240

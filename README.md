@@ -47,9 +47,15 @@ Pocket and Pocket Lite 1.3.1 work with the separate Sift 1.4 app on macOS. Pocke
 
 **Photos** opens a local movie in a full-screen player. Swipe through the library, pinch to zoom, scrub by date or search by a detail. Full-library links send catalogue entries and small previews. Pocket loads the sharper version of the open photo on an allowed network when available. A remote video may have a short, silent preview. Confirm an original to save it on Android. Originals resume in 2 MiB chunks while the source is accessible.
 
+**Adaptive layout** gives a strong photo or video more space within its date group. Pocket uses the cached cover score and the picture’s shape. Scrolling never calls a model. Switch it off under **Photos → Library options** to keep a uniform grid.
+
+**Save a photo.** Open a photo and tap **Save**. The button starts at **Save original**. Moving the quality, dimensions or size limit slider changes it to **Save copy** and shows the measured JPEG size. Reset restores the original option. On a remote photo, a copy uses the displayed preview. Request the original from the Mac for full resolution.
+
 **Ready** shows verified requests and upcoming deadlines above your chosen files. If your private worker is configured, you can enable Gmail and WhatsApp separately in Sift and authorise Ready for the paired phone. The morning check targets 07:00 in India, subject to the worker’s usage allowance. Open a request to see its source, matching files and upload requirements. Pocket can prepare a smaller JPEG for a size limit. You choose what to save or submit.
 
 **Find it again.** Sift can send an encrypted search index through the private relay. Pocket searches received entries offline, including text, topics and indexed video moments. The file gallery can also match names, dates and available visual labels. Recognition is incremental. A file can appear before its text has been recognised. Optional smart sorting uses short masked hints and limits calls to the owner's Claude Code subscription. See the [relay notes](Relay/README.md).
+
+**Visual search on Android.** After you pair a library over the Internet and enable smart Ready, open **Settings → Photo & video sync → Visual search**. This switch starts off. It sends small previews to your private worker on an unmetered connection. Claude describes each batch, and the search terms come back to the phone. Switching it off stops new batches. Existing search terms remain available offline.
 
 **Storage.** Full-library sync never automatically publishes Mac screenshots to Android Gallery. In sync settings, choose 0, 10, 25, 50 or 100 recent Mac screenshots for browsing. The default is 25. Older items remain discoverable by search. On Android 11 and later, **Review older copies** checks transfer receipts and hashes before asking Android to move selected unchanged legacy copies to Trash. Saved originals and favourites are excluded. Files you explicitly save in Pictures/Sift, Movies/Sift or Downloads remain yours. Mac originals you request are saved in Pictures/Pocket Media.
 

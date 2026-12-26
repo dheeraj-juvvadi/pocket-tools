@@ -41,6 +41,8 @@ def parse(raw, now):
 
 
 def stale(name, size, age):
+    if name in {"vision/query","vision/answer"}:
+        return not 29<=size<=(600000 if name=="vision/query" else 16384) or age>48*3600
     if name in {"photo/query","photo/answer","ready/activity"}:
         return size<29 or size>{"photo/query":4096,"photo/answer":16384,"ready/activity":1024}[name] or age>600
     if name in {"ready/view","ready/files","ready/check"}:

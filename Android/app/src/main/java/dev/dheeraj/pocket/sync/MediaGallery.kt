@@ -1,9 +1,11 @@
 package dev.dheeraj.pocket.sync
 
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -16,14 +18,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -45,6 +53,10 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
     var kind by rememberSaveable { mutableStateOf("All") }
     var order by rememberSaveable { mutableStateOf(PhotoOrder.Newest) }
     var density by rememberSaveable { mutableIntStateOf(3) }
+    val app = LocalContext.current.applicationContext
+    val preferences = remember(app) { app.getSharedPreferences("pocket-photos", Context.MODE_PRIVATE) }
+    var adaptive by remember(preferences) { mutableStateOf(preferences.getBoolean("adaptive-layout", true)) }
+    var touching by remember { mutableStateOf(false) }
     val session = viewModel { PhotoSession() }
     rememberSaveable { session.clear(); true }
     var story by session::story
@@ -130,7 +142,10 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
     CompositionLocalProvider(LocalGalleryThumbnails provides cache, LocalGalleryOnline provides online) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 560.dp
-            val columns = density + if (wide) 2 else 0
+            val pixels = LocalDensity.current
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val gap = with(pixels) { PhotoGap.roundToPx() }
+            var headingHeight by remember(pixels) { mutableIntStateOf(with(pixels) { 44.dp.roundToPx() }) }
             val sections = remember(days, fixed, query, order, window.takeIf { query.isNotEmpty() }) {
                 when {
                     order == PhotoOrder.Best -> emptyList()
@@ -140,9 +155,16 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                     else -> days
                 }
             }
-            val timeline = remember(columns, count, sections, density) {
-                PhotoTimeline(columns, count, sections, months = density >= 5, varied = density == 3)
+            // Searches keep their exact ranking and the month overview stays dense.
+            fun timelineAt(level: Int, layout: Boolean) = PhotoTimeline(
+                level + if (wide) 2 else 0, count, sections, months = level >= 5,
+                varied = layout && query.isEmpty() && order != PhotoOrder.Best,
+            )
+            val timeline = remember(wide, count, sections, density, adaptive, query.isEmpty(), order) {
+                timelineAt(density, adaptive)
             }
+            fun frameAt(group: PhotoTimeline.Section, row: Int) =
+                group.plan.frame(row - group.row) { tileAt(group.first + it) }
             val page by remember(list, timeline) {
                 derivedStateOf { timeline.start(list.firstVisibleItemIndex - LEADING) / PHOTO_PAGE }
             }
@@ -152,7 +174,7 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                 if (!active) return@LaunchedEffect
                 try {
                     val result = sync.galleryDays(mac, video)
-                    snapshotFlow { library.isScrollInProgress }.first { !it }
+                    snapshotFlow { touching || library.isScrollInProgress }.first { !it }
                     days = result
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { days = emptyList() }
@@ -163,12 +185,21 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
             LaunchedEffect(returnIndex, timeline, loadedDays, browsing) {
                 if (!browsing || returnIndex < 0 || count == 0) return@LaunchedEffect
                 if (query.isEmpty() && fixed == null && !loadedDays) return@LaunchedEffect
-                val row = LEADING + timeline.rowOf(returnIndex)
+                val index = returnIndex.coerceAtMost(count - 1)
+                val row = timeline.rowOf(index)
+                val group = timeline.group(row)
+                val frame = frameAt(group, row)
+                val cut = frame.cuts[index - group.first - frame.start]
                 val layout = list.layoutInfo
-                val visible = layout.visibleItemsInfo.firstOrNull { it.index == row }
-                if (visible == null || visible.offset < 0 || visible.offset + visible.size > layout.viewportEndOffset) {
+                val height = mosaicHeight(layout.viewportSize.width, gap, frame.height)
+                val visible = layout.visibleItemsInfo.firstOrNull { it.index == LEADING + row }
+                // A short supporting tile can be offscreen while its taller neighbour
+                // is still visible. Closing on the same visible tile must not scroll.
+                if (visible == null || !cut.visible(visible.offset + visible.size - height, height, gap,
+                        layout.viewportStartOffset, layout.viewportEndOffset)) {
                     val inset = (layout.viewportEndOffset / 4).coerceAtLeast(0)
-                    list.requestScrollToItem(row, -inset)
+                    val heading = if (group.row == row) headingHeight else 0
+                    list.requestScrollToItem(LEADING + row, heading + cut.top(height) - inset)
                 }
                 returnIndex = -1
             }
@@ -186,6 +217,14 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                     val revision = state.mediaRevision
                     val next = sync.photoWindow(mac, query, video, order, first)
                     ensureActive()
+                    // Keep paging through a drag, but hold back in-place rating and
+                    // catalog updates until the finger has lifted and motion stops.
+                    if (window.shelf.items.isNotEmpty()) {
+                        val refresh = window.first == next.first
+                        snapshotFlow {
+                            if (refresh) touching || list.isScrollInProgress else touching && !list.isScrollInProgress
+                        }.first { !it }
+                    }
                     window = next
                     loadedRevision = revision
                 } catch (cancel: CancellationException) { throw cancel }
@@ -197,51 +236,69 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                 if (query.isNotEmpty() || fixed != null) return@LaunchedEffect
                 if (stories.isNotEmpty()) delay(900)
                 val next = sync.photoStories(mac, ready.collections)
-                snapshotFlow { list.isScrollInProgress || viewer != null }.first { !it }
-                fun ids(value: List<PhotoStory>) = value.map { s -> s.plan to s.tiles.map { it.item.id to it.saved } }
-                if (ids(next) != ids(stories)) stories = next
+                snapshotFlow { touching || list.isScrollInProgress || viewer != null }.first { !it }
+                fun covers(value: List<PhotoStory>) = value.map { s ->
+                    s.plan to s.tiles.map { Triple(it.item.id, it.saved, it.item.cover to it.item.shape) }
+                }
+                if (covers(next) != covers(stories)) stories = next
             }
             LaunchedEffect(story?.plan?.id, cache) {
                 val chosen = story ?: return@LaunchedEffect
                 try {
                     val all = sync.storyTiles(mac, chosen.plan, 120)
+                    snapshotFlow { touching || results.isScrollInProgress || viewer != null }.first { !it }
                     if (all.isNotEmpty() && story?.plan?.id == chosen.plan.id) story = chosen.copy(tiles = all)
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* The cover matches are still available. */ }
             }
 
-            fun resize(step: Int, point: Offset? = null, size: IntSize = IntSize.Zero) {
+            fun resize(step: Int, point: Offset? = null, size: IntSize = IntSize.Zero, layout: Boolean = adaptive) {
                 val next = (density + step).coerceIn(2, 5)
-                if (next == density) return
-                val info = list.layoutInfo.visibleItemsInfo
-                val hit = point?.let { p -> info.firstOrNull { p.y >= it.offset && p.y < it.offset + it.size } }
-                    ?: info.firstOrNull()
-                if (hit != null && hit.index >= LEADING && timeline.rows > 0) {
+                if (next == density && layout == adaptive) return
+                val info = list.layoutInfo
+                val width = if (size.width > 0) size.width else info.viewportSize.width
+                val hit = point?.let { p -> info.visibleItemsInfo.firstOrNull { p.y >= it.offset && p.y < it.offset + it.size } }
+                    ?: info.visibleItemsInfo.firstOrNull()
+                if (hit != null && hit.index >= LEADING && timeline.rows > 0 && width > 0) {
                     val row = (hit.index - LEADING).coerceAtMost(timeline.rows - 1)
                     val group = timeline.group(row)
-                    val relativeY = if (point == null || hit.size == 0) 0f else ((point.y - hit.offset) / hit.size).coerceIn(0f, 1f)
-                    val x = if (point == null || size.width == 0) 0f else point.x / size.width
-                    val anchor = group.first + group.plan.itemAt(row - group.row, x, relativeY)
-                    val newColumns = next + if (wide) 2 else 0
-                    val after = PhotoTimeline(newColumns, count, sections, months = next >= 5, varied = next == 3)
+                    val before = frameAt(group, row)
+                    val height = mosaicHeight(width, gap, before.height)
+                    val heading = (hit.size - height).coerceAtLeast(0)
+                    val x = point?.let { if (rtl) width - it.x else it.x } ?: 0f
+                    val y = point?.y ?: maxOf(0f, hit.offset + heading.toFloat())
+                    val localY = y - hit.offset - heading
+                    val index = before.itemAt(x / (width + gap), localY / height)
+                    val original = before.cuts[index - before.start]
+                    val relative = original.relativeY(localY, height, gap)
+                    val anchor = group.first + index
+                    val after = timelineAt(next, layout)
                     val newRow = after.rowOf(anchor)
                     val section = after.group(newRow)
-                    val newHeight = size.width.toFloat() / newColumns * if (section.plan.feature(newRow - section.row)) 2 else 1
-                    val y = if (point == null) hit.offset else (point.y - relativeY * newHeight).roundToInt()
-                    list.requestScrollToItem(LEADING + newRow, -y)
+                    val frame = frameAt(section, newRow)
+                    val cut = frame.cuts[anchor - section.first - frame.start]
+                    val newHeight = mosaicHeight(width, gap, frame.height)
+                    val inset = if (section.row == newRow) headingHeight else 0
+                    val offset = if (point == null && hit.offset + heading >= 0 && section.row == newRow)
+                        hit.offset else (y - inset - cut.pixelY(relative, newHeight, gap)).roundToInt()
+                    list.requestScrollToItem(LEADING + newRow, -offset)
                 }
                 density = next
-                touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                if (adaptive != layout) {
+                    adaptive = layout
+                    preferences.edit().putBoolean("adaptive-layout", layout).apply()
+                    touch.performHapticFeedback(if (layout) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                } else touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
             }
-            fun show(index: Int) {
-                if (tileAt(index) == null) return
+            fun show(index: Int, id: String) {
                 val tiles = fixed ?: window.shelf.items
+                val at = tiles.pressedIndex(index, id, if (fixed == null) window.first else 0) ?: return
                 focus.clearFocus()
                 touch.performHapticFeedback(HapticFeedbackType.ContextClick)
                 val device = mac
                 val sort = order
-                viewer = if (fixed != null) OpenPhotos(tiles, 0, tiles.size, index, library = true)
-                else OpenPhotos(tiles, window.first, count, index, library = true) {
+                viewer = if (fixed != null) OpenPhotos(tiles, 0, tiles.size, at, library = true)
+                else OpenPhotos(tiles, window.first, count, at, library = true) {
                     sync.photoWindow(device, query, video, sort, it)
                 }
             }
@@ -268,6 +325,7 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                         PhotoSearch(text, Modifier.padding(start = 4.dp).weight(1f)) { search(it) }
                     }
                     GalleryOptions(sync, state, mac, active, connect, kind, order, query.isNotEmpty(), density,
+                        adaptive = adaptive, changeLayout = { resize(0, layout = it) },
                         changeKind = {
                             asking?.cancel()
                             asking = null
@@ -300,7 +358,7 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                         state.busy, Modifier.weight(1f), { search(""); kind = "All" }) { sync.start() }
                     else -> Box(Modifier.weight(1f).fillMaxWidth()) {
                         LazyColumn(Modifier.fillMaxSize().testTag("photo-library")
-                            .pinchGridAt { step, point, size -> resize(step, point, size) },
+                            .pinchGridAt(contact = { touching = it }) { step, point, size -> resize(step, point, size) },
                             state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
                             item("collections") {
                                 if (stories.isNotEmpty() && fixed == null && query.isEmpty() && kind == "All") {
@@ -327,7 +385,8 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                                         order == PhotoOrder.Best -> "Matches"
                                         else -> photoMonth(tileAt(group.first)?.item?.date ?: 0L)
                                     }
-                                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp),
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).onSizeChanged { headingHeight = it.height }
+                                        .padding(horizontal = 16.dp),
                                         verticalAlignment = Alignment.CenterVertically) {
                                         Text(title, Modifier.weight(1f).semantics { heading() }, style = t.titleLarge,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -336,8 +395,9 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                                             style = t.bodySmall, color = c.onSurfaceVariant)
                                     }
                                 }
-                                MosaicRow(group.plan, row - group.row, { tileAt(it + group.first) }, sync) {
-                                    show(it + group.first)
+                                val frame = remember(group, row, fixed, window) { frameAt(group, row) }
+                                MosaicRow(frame, { tileAt(it + group.first) }, sync) { index, id ->
+                                    show(index + group.first, id)
                                 }
                             }
                         }
@@ -374,6 +434,7 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
 private fun GalleryOptions(
     sync: SiftSync, state: SyncState, mac: Boolean, active: Boolean, connect: () -> Unit,
     kind: String, order: PhotoOrder, searching: Boolean, density: Int,
+    adaptive: Boolean, changeLayout: (Boolean) -> Unit,
     changeKind: (String) -> Unit, changeOrder: (PhotoOrder) -> Unit, resize: (Int) -> Unit,
 ) {
     var shown by remember { mutableStateOf(false) }
@@ -399,6 +460,16 @@ private fun GalleryOptions(
                 val orders = if (searching) PhotoOrder.entries.toList() else PhotoOrder.entries - PhotoOrder.Best
                 GalleryChoices(orders.map { it.title }, order.title) { title ->
                     changeOrder(orders.first { it.title == title })
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .toggleable(adaptive, role = Role.Switch, onValueChange = changeLayout),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Adaptive layout", style = t.bodyLarge)
+                        Text(if (adaptive) "Highlights get more space" else "Uniform grid",
+                            style = t.bodySmall, color = c.onSurfaceVariant)
+                    }
+                    Switch(checked = adaptive, onCheckedChange = null)
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Photo size", Modifier.weight(1f), style = t.bodyLarge)

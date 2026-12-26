@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -68,6 +69,8 @@ internal class SyncActions(
     val forget: () -> Unit,
     val retry: (() -> Unit)? = null,
     val screenshotLimit: (Int) -> Unit = {},
+    val smartReady: Boolean = false,
+    val visualIndex: (Boolean) -> Unit = {},
 )
 
 private class LocalTree : ActivityResultContracts.OpenDocumentTree() {
@@ -80,6 +83,7 @@ internal fun SiftScreen(sync: SiftSync, back: () -> Unit, search: () -> Unit, ga
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by sync.state.collectAsStateWithLifecycle()
+    val ready by sync.ready.state.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     var previous by remember { mutableIntStateOf(state.complete) }
     LaunchedEffect(state.complete) {
@@ -141,6 +145,8 @@ internal fun SiftScreen(sync: SiftSync, back: () -> Unit, search: () -> Unit, ga
         sync = { sync.start() }, auto = sync::automatic, mobile = sync::mobile, stop = sync::stop, forget = sync::forget,
         search = search,
         screenshotLimit = { sync.setScreenshotLimit(it) },
+        smartReady = ready.paired && ready.available && ready.enabled,
+        visualIndex = { sync.setVisualIndex(it) },
         retry = if (sync.hasPending()) ({ sync.retryPending() }) else null,
     )
     if (scanning) PairingScanner(
@@ -296,6 +302,26 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
                             action.mobile(enabled)
                         },modifier=Modifier.semantics { contentDescription = "Use mobile data" })
                     }
+                }
+            }
+            if (state.visualIndex || (paired && state.anywhere && state.allMedia)) {
+                val canStart = action.smartReady && state.access != MediaAccess.None
+                val enabled = state.visualIndex || canStart
+                Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
+                    .toggleable(state.visualIndex,enabled=enabled,role=Role.Switch) { on ->
+                        feedback.performHapticFeedback(if (on) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                        action.visualIndex(on)
+                    }.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.ImageSearch,null,Modifier.size(24.dp),tint=c.onSurfaceVariant)
+                    Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+                        Text("Visual search",style=t.titleSmall)
+                        Text(when {
+                            !action.smartReady -> "Connect smart Ready to let Claude see small photo and video previews."
+                            state.access == MediaAccess.None -> "Allow photo and video access to use visual search."
+                            else -> "When on, Claude sees only small photo and video previews through smart Ready."
+                        },style=t.bodySmall,color=c.onSurfaceVariant)
+                    }
+                    Switch(state.visualIndex,onCheckedChange=null,enabled=enabled)
                 }
             }
             if (hasFolder || paired) StorageSettings(state.screenshotLimit, action.screenshotLimit, paired) {

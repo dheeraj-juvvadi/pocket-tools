@@ -28,36 +28,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-
-/** All row/offset arithmetic is independent of which thumbnails have arrived. */
-internal data class MosaicPlan(val columns: Int, val count: Int, val varied: Boolean = true) {
-    private val lead = if (varied) minOf(count, 1 + (columns - 2) * 2) else 0
-    private val head = if (lead > 0) 1 else 0
-    val rows = head + (count - lead + columns - 1) / columns
-    fun feature(row: Int) = head > 0 && row == 0
-    fun start(row: Int) = if (feature(row)) 0 else lead + (row - head) * columns
-    fun size(row: Int) = minOf(if (feature(row)) lead else columns, count - start(row)).coerceAtLeast(0)
-    fun rowOf(item: Int) = if (item < lead) 0 else head + (item - lead) / columns
-
-    fun itemAt(row: Int, x: Float, y: Float): Int {
-        if (count == 0) return 0
-        val across = if (!feature(row) && rows == 1 && columns <= 4) size(row) else columns
-        val col = (x * across).toInt().coerceIn(0, across - 1)
-        val slot = when {
-            !feature(row) -> col
-            col < 2 -> 0
-            else -> 1 + (col - 2) * 2 + if (y >= .5f) 1 else 0
-        }
-        return start(row) + slot.coerceAtMost(size(row) - 1)
-    }
-}
-
-/** Fractions of the frame that holds a group of adjacent pictures. */
-internal data class Cut(val x: Float,val y: Float,val width: Float,val height: Float)
 
 internal fun photoCuts(layout: String,count: Int): List<Cut> = when {
     count<=0 -> emptyList()
@@ -69,70 +45,59 @@ internal fun photoCuts(layout: String,count: Int): List<Cut> = when {
     else -> listOf(Cut(0f,0f,.64f,1f),Cut(.64f,0f,.36f,.5f),Cut(.64f,.5f,.36f,.5f))
 }
 
-private val Gap = 2.dp
+internal val PhotoGap = 2.dp
 
 @Composable
-internal fun PhotoFrames(tiles: List<MediaTile>,layout: String,sync: SiftSync,modifier: Modifier,open: (MediaTile) -> Unit) {
-    val cuts = photoCuts(layout,tiles.size)
-    BoxWithConstraints(modifier) {
-        cuts.forEachIndexed { i,cut ->
+internal fun PhotoFrames(tiles: List<MediaTile>, layout: String, sync: SiftSync, modifier: Modifier, open: (MediaTile) -> Unit) {
+    val cuts = remember(layout, tiles.size) { photoCuts(layout, tiles.size) }
+    FrameLayout(cuts, modifier) {
+        cuts.forEachIndexed { i, cut ->
             val tile = tiles[i]
-            // Leave a gap only on inner edges so the group keeps one clean outline.
-            val right = if (cut.x+cut.width<.999f) Gap else 0.dp
-            val bottom = if (cut.y+cut.height<.999f) Gap else 0.dp
             key(tile.item.id) {
-                PhotoTile(tile,sync,Modifier.offset(maxWidth*cut.x,maxHeight*cut.y)
-                    .size(maxWidth*cut.width-right,maxHeight*cut.height-bottom),
-                    large=cut.width>.5f,corner=false) { open(tile) }
+                PhotoTile(tile, sync, Modifier, large = cut.width > .5f, corner = false) { open(tile) }
             }
         }
     }
 }
 
 @Composable
-internal fun MosaicRow(plan: MosaicPlan,row: Int,tile: (Int) -> MediaTile?,sync: SiftSync,open: (Int) -> Unit) {
-    val start = plan.start(row)
-    val size = plan.size(row)
-    val columns = plan.columns
-    if (!plan.feature(row)) {
-        val sparse = plan.rows == 1 && columns <= 4 && size < columns
-        val ratio = when {
-            !sparse -> 1f
-            size == 1 -> 1.95f
-            else -> 1.28f
-        }
-        Row(Modifier.fillMaxWidth().padding(bottom=Gap),horizontalArrangement=Arrangement.spacedBy(Gap)) {
-            repeat(if (sparse) size else columns) { i ->
-                if (i<size) MosaicCell(start+i,tile,sync,Modifier.weight(1f).aspectRatio(ratio),sparse && size == 1,open)
-                else Spacer(Modifier.weight(1f))
-            }
-        }
-        return
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom=Gap)) {
-        val cell = (maxWidth-Gap*(columns-1))/columns
-        val large = cell*2+Gap
-        if (columns==2 || size==1) {
-            MosaicCell(start,tile,sync,Modifier.fillMaxWidth().aspectRatio(1.32f),true,open)
-        } else Box(Modifier.fillMaxWidth().height(large)) {
-            val step = cell+Gap
-            MosaicCell(start,tile,sync,Modifier.size(large),true,open)
-            for (i in 1 until size) {
-                // Fill each small column downwards, beside the large picture.
-                val column = (i-1)/2+2
-                val alone = i==size-1 && i%2==1
-                MosaicCell(start+i,tile,sync,Modifier.offset(step*column,if (i%2==1) 0.dp else step)
-                    .size(cell,if (alone) large else cell),false,open)
+internal fun MosaicRow(frame: MosaicFrame, tile: (Int) -> MediaTile?, sync: SiftSync, open: (Int, String) -> Unit) {
+    FrameLayout(frame.cuts, Modifier.fillMaxWidth(), frame.height) {
+        frame.cuts.indices.forEach { slot ->
+            val index = frame.start + slot
+            val item = tile(index)
+            if (item == null) Box(Modifier.background(MaterialTheme.colorScheme.surfaceContainer))
+            else key(item.item.id) {
+                PhotoTile(item, sync, Modifier, large = slot == frame.cover, corner = false) {
+                    open(index, item.item.id)
+                }
             }
         }
     }
 }
 
+/** Round shared boundaries once in pixels. A row pays for its bottom gutter,
+ * a collection card keeps a clean outer edge. Both use the same inner cuts. */
 @Composable
-private fun MosaicCell(index: Int,tile: (Int) -> MediaTile?,sync: SiftSync,modifier: Modifier,large: Boolean,open: (Int) -> Unit) {
-    val item = tile(index)
-    if (item==null) Box(modifier.background(MaterialTheme.colorScheme.surfaceContainer))
-    else key(item.item.id) { PhotoTile(item,sync,modifier,large,corner=false) { open(index) } }
+private fun FrameLayout(cuts: List<Cut>, modifier: Modifier, heightRatio: Float? = null, content: @Composable () -> Unit) {
+    Layout(content, modifier) { children, constraints ->
+        val gap = PhotoGap.roundToPx()
+        val width = constraints.maxWidth
+        val height = heightRatio?.let { mosaicHeight(width, gap, it) } ?: constraints.maxHeight
+        val spanX = width + gap
+        val spanY = if (heightRatio == null) height + gap else height
+        val frames = children.mapIndexed { i, child ->
+            val cut = cuts[i]
+            val w = cut.right(spanX) - cut.left(spanX) - gap
+            val h = cut.bottom(spanY) - cut.top(spanY) - gap
+            child.measure(Constraints.fixed(w.coerceAtLeast(0), h.coerceAtLeast(0)))
+        }
+        layout(width, height) {
+            frames.forEachIndexed { i, frame ->
+                frame.placeRelative(cuts[i].left(spanX), cuts[i].top(spanY))
+            }
+        }
+    }
 }
 
 @Composable
@@ -163,7 +128,11 @@ internal fun PhotoTile(tile: MediaTile,sync: SiftSync,modifier: Modifier,large: 
 /** Track around the finger midpoint, then hand the library the touched cell to
  * anchor across the column change. Single-pointer taps and scrolls pass through. */
 @Composable
-internal fun Modifier.pinchGridAt(change: (Int, Offset, IntSize) -> Unit): Modifier {
+internal fun Modifier.pinchGridAt(
+    contact: (Boolean) -> Unit = {},
+    change: (Int, Offset, IntSize) -> Unit,
+): Modifier {
+    val touching by rememberUpdatedState(contact)
     val current by rememberUpdatedState(change)
     val scope = rememberCoroutineScope()
     var release by remember { mutableStateOf<Job?>(null) }
@@ -175,35 +144,39 @@ internal fun Modifier.pinchGridAt(change: (Int, Offset, IntSize) -> Unit): Modif
         transformOrigin = origin
         clip = true
     }.pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            var pinching = false
-            var distance = 1f
-            do {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.count { it.pressed } > 1) {
-                    val point = event.calculateCentroid()
-                    if (point != Offset.Unspecified && size.width > 0 && size.height > 0) {
-                        if (!pinching) {
-                            release?.cancel()
-                            pinching = true
-                            origin = TransformOrigin(point.x / size.width, point.y / size.height)
-                        }
-                        distance *= event.calculateZoom()
-                        scale = 1f + (distance - 1f).coerceIn(-.2f, .25f) * .55f
-                        if (distance > 1.24f || distance < .8f) {
-                            current(if (distance > 1f) -1 else 1, point, size)
-                            distance = 1f
-                            scale = 1f
+        try {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                touching(true)
+                var pinching = false
+                var distance = 1f
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.count { it.pressed } > 1) {
+                        val point = event.calculateCentroid()
+                        if (point != Offset.Unspecified && size.width > 0 && size.height > 0) {
+                            if (!pinching) {
+                                release?.cancel()
+                                pinching = true
+                                origin = TransformOrigin(point.x / size.width, point.y / size.height)
+                            }
+                            distance *= event.calculateZoom()
+                            scale = 1f + (distance - 1f).coerceIn(-.2f, .25f) * .55f
+                            if (distance > 1.24f || distance < .8f) {
+                                current(if (distance > 1f) -1 else 1, point, size)
+                                distance = 1f
+                                scale = 1f
+                            }
                         }
                     }
+                    if (pinching) event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
+                touching(false)
+                if (pinching && scale != 1f) release = scope.launch {
+                    animate(scale, 1f, animationSpec = spring(stiffness = 750f)) { value, _ -> scale = value }
                 }
-                if (pinching) event.changes.forEach { it.consume() }
-            } while (event.changes.any { it.pressed })
-            if (pinching && scale != 1f) release = scope.launch {
-                animate(scale, 1f, animationSpec = spring(stiffness = 750f)) { value, _ -> scale = value }
             }
-        }
+        } finally { touching(false) }
     }
 }
 

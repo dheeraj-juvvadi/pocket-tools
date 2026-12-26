@@ -11,12 +11,14 @@ internal data class MediaEntry(
     val id: String, val name: String, val kind: String, val size: Long, val date: Long,
     val seq: Long = 0L, val gone: Boolean = false, val image: ByteArray? = null, val words: String? = null,
     val fingerprint: String? = null, val album: String? = null, val detail: String? = null,
+    val cover: Int? = null, val shape: String? = null,
 ) {
     val extension get() = name.substringAfterLast('.', "").lowercase()
     fun valid() = key.matches(id) && name.toByteArray().size in 1..768 &&
         name.none { it.isISOControl() || it == '/' || it == '\\' } &&
         kindFor(extension) == kind && (size == -1L || size in 1..MAX_SIZE) &&
         date in 0..32_503_680_000_000L && seq > 0 && (image?.size ?: 0) <= 54_000 && (words?.toByteArray()?.size ?: 0) <= 400 &&
+        ((cover == null && shape == null) || (cover != null && cover in 0..3 && shape in shapes)) &&
         (album == null || AlbumRef.parse(album)!=null) &&
         (detail == null || album != null && AlbumRef.parse(detail)!=null) &&
         (fingerprint == null || fingerprint.length == 44 && runCatching {
@@ -26,11 +28,13 @@ internal data class MediaEntry(
 
     fun json() = JSONObject().put("id",id).put("name",name).put("kind",kind).put("size",size)
         .put("date",date).put("seq",seq).put("gone",gone).put("words",words).put("fingerprint",fingerprint).put("album",album).put("detail",detail)
+        .put("cover",cover).put("shape",shape)
         .also { if (image != null) it.put("image",Base64.getEncoder().encodeToString(image)) }
 
     companion object {
         const val MAX_SIZE = 1L shl 42
         val key = Regex("[A-Za-z0-9_-]{43}")
+        val shapes = setOf("wide","square","tall")
         private val photos = ("jpg jpeg jpe jfif heic heif png webp gif avif bmp tif tiff dng " +
             "arw orf nef nrw cr2 cr3 raf rw2 pef srw raw jxl jp2 psd hif").split(" ").toSet()
         private val movies = ("mp4 mov m4v mkv webm avi mpg mpeg 3gp 3gpp 3g2 ts mts m2ts " +
@@ -45,7 +49,9 @@ internal data class MediaEntry(
             raw.getBoolean("gone"),raw.optString("image").takeIf { it.isNotEmpty() }
                 ?.let { Base64.getDecoder().decode(it) },raw.optString("words").takeIf { it.isNotBlank() },
                 raw.optString("fingerprint").takeIf { it.isNotBlank() },raw.optString("album").takeIf { it.isNotBlank() },
-                raw.optString("detail").takeIf { it.isNotBlank() }).also { require(it.valid()) }
+                raw.optString("detail").takeIf { it.isNotBlank() },
+                if (raw.isNull("cover")) null else raw.get("cover") as Int,
+                if (raw.isNull("shape")) null else raw.get("shape") as String).also { require(it.valid()) }
     }
 }
 
@@ -117,12 +123,20 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         JOIN media_origins o ON d.id=o.id WHERE d.slot=? AND d.seq<o.seq AND o.gone=1)""",slot) != 0
     fun needsCover() = count("SELECT EXISTS(SELECT 1 FROM media_deliveries WHERE slot=?)",slot) == 0
     fun manifest(nearby: Boolean = false, share: Boolean = true) = db.rawQuery("""SELECT o.id,o.name,o.kind,o.size,o.stamp,o.seq,o.gone,o.uri,
-        (SELECT hash FROM stamps s WHERE s.uri=o.uri AND s.bytes=o.size) FROM media_origins o
+        (SELECT hash FROM stamps s WHERE s.uri=o.uri AND s.bytes=o.size),
+        (SELECT words FROM media_terms t WHERE t.slot='' AND o.gone=0 AND t.id=o.id),
+        (SELECT c.score||c.shape FROM media_covers c WHERE c.slot='' AND c.id=o.id AND o.gone=0) FROM media_origins o
         LEFT JOIN media_deliveries d ON d.slot=? AND o.id=d.id
         WHERE (o.gone=1 OR CAST(? AS INTEGER)=1)
         AND ((d.seq IS NULL AND o.gone=0) OR d.seq<o.seq OR (CAST(? AS INTEGER)=1 AND d.page<>''))
         ORDER BY o.gone DESC,o.stamp DESC,o.id LIMIT 512""",arrayOf(slot,if (share) "1" else "0",if (nearby) "1" else "0")).use {
-        buildList { while (it.moveToNext()) add(MediaOrigin(it.entry().copy(fingerprint=it.getString(8)),Uri.parse(it.getString(7)))) }
+        buildList {
+            while (it.moveToNext()) {
+                val hint = it.getString(10)
+                add(MediaOrigin(it.entry().copy(fingerprint=it.getString(8),words=it.getString(9),
+                    cover=hint?.firstOrNull()?.digitToIntOrNull(),shape=hint?.drop(1)),Uri.parse(it.getString(7))))
+            }
+        }
     }
 
     fun sent(name: String, items: List<MediaEntry>) = transaction {
@@ -165,11 +179,17 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
                     if (existing != null) finished(row.id,Uri.parse(existing))
                 }
                 if (row.gone) {
+                    db.execSQL("DELETE FROM media_covers WHERE slot=? AND id=? AND EXISTS(SELECT 1 FROM media_remote WHERE slot=? AND id=? AND gone=1)",arrayOf(slot,row.id,slot,row.id))
                     db.execSQL("DELETE FROM media_terms WHERE slot=? AND id=? AND EXISTS(SELECT 1 FROM media_remote WHERE slot=? AND id=? AND gone=1)",arrayOf(slot,row.id,slot,row.id))
                 } else if (!row.words.isNullOrBlank()) {
                     db.execSQL("""INSERT OR REPLACE INTO media_terms(slot,id,words)
                         SELECT slot,id,? FROM media_remote WHERE slot=? AND id=? AND seq=? AND gone=0""",
                         arrayOf<Any>(row.words,slot,row.id,row.seq))
+                }
+                if (!row.gone && row.cover!=null && row.shape!=null) {
+                    db.execSQL("""INSERT OR REPLACE INTO media_covers(slot,id,score,shape)
+                        SELECT slot,id,?,? FROM media_remote WHERE slot=? AND id=? AND seq=? AND gone=0""",
+                        arrayOf<Any>(row.cover,row.shape,slot,row.id,row.seq))
                 }
             }
             if (items.any { it.image!=null }) trimPreviews()
@@ -280,10 +300,14 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
 
     private fun tileRows(mac: Boolean,query: String,args: List<String>,order: String,limit: Int,offset: Int): List<MediaTile> {
         val fields = if (mac) "NULL,saved,image,wanted,offset,preview,album,detail" else "uri,NULL,NULL,0,0,0,NULL,NULL"
-        val rows = db.rawQuery("SELECT id,name,kind,size,stamp,seq,gone," + fields + " FROM " + query +
+        // Resolve one indexed hint per visible tile, never for the whole day's timeline.
+        val criteria = if (mac) "c.slot=media_remote.slot AND c.id=media_remote.id" else "c.slot='' AND c.id=media_origins.id"
+        val hint = ",(SELECT c.score||c.shape FROM media_covers c WHERE " + criteria + ")"
+        val rows = db.rawQuery("SELECT id,name,kind,size,stamp,seq,gone," + fields + hint + " FROM " + query +
             " ORDER BY "+order+" LIMIT ? OFFSET ?",(args + listOf(limit.coerceIn(1,500).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()).use {
             buildList { while (it.moveToNext()) add(MediaTile(
-                it.entry().copy(image=if (it.isNull(9)) null else it.getBlob(9),album=it.getString(13),detail=it.getString(14)),
+                it.entry().copy(image=if (it.isNull(9)) null else it.getBlob(9),album=it.getString(13),detail=it.getString(14),
+                    cover=it.getString(15)?.firstOrNull()?.digitToIntOrNull(),shape=it.getString(15)?.drop(1)),
                 if (it.isNull(7)) null else Uri.parse(it.getString(7)),if (it.isNull(8)) null else Uri.parse(it.getString(8)),
                 it.getInt(10),it.getLong(11),it.getInt(12))) }
         }
@@ -323,7 +347,9 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
     fun unavailable(id: String) = db.execSQL("UPDATE media_remote SET wanted=-1 WHERE slot=? AND id=?",arrayOf(slot,id))
 
     fun clear() = transaction {
-        for (table in listOf("media_deliveries","media_remote","media_bulk","media_terms")) db.delete(table,"slot=?",arrayOf(slot))
+        for (table in listOf("media_deliveries","media_remote","media_bulk","media_terms","media_covers")) db.delete(table,"slot=?",arrayOf(slot))
+        db.delete("media_covers","slot=''",null)
+        db.delete("media_terms","slot=''",null)
         db.delete("media_origins",null,null)
     }
 
@@ -344,7 +370,13 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
             return List(items.length()) { MediaEntry.read(items.getJSONObject(it)) }
                 .also { entries -> require(entries.map { it.id }.toSet().size == entries.size) }
         }
+        fun installCovers(db: SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE IF NOT EXISTS media_covers(slot TEXT NOT NULL,id TEXT NOT NULL,
+                score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 3),
+                shape TEXT NOT NULL CHECK(shape IN ('wide','square','tall')),PRIMARY KEY(slot,id)) WITHOUT ROWID""")
+        }
         fun create(db: SQLiteDatabase) {
+            installCovers(db)
             db.execSQL("""CREATE TABLE IF NOT EXISTS media_origins(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,uri TEXT NOT NULL,
                 name TEXT NOT NULL,kind TEXT NOT NULL,size INTEGER NOT NULL,stamp INTEGER NOT NULL,

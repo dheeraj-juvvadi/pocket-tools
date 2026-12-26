@@ -112,7 +112,7 @@ jobs:
             ScannerRoundTripTest PhotoFilesAndroidTest PhotoRestoreTest FitScreenAndroidTest FitRestoreTest ToolSearchAndroidTest \
             VideoRoundTripTest VideoRestoreTest ExtraFilesAndroidTest ScreenshotSyncAndroidTest \
             RecallIndexAndroidTest MediaCatalogAndroidTest CameraPermissionTest AgendaPlaybackTest \
-            PhotoDeliveryAndroidTest ScreenshotLimitAndroidTest LegacyReceiptAndroidTest
+            PhotoDeliveryAndroidTest ScreenshotLimitAndroidTest LegacyReceiptAndroidTest PhoneDigestAndroidTest PhotoSaveAndroidTest
 
       - name: Upload device test reports
         if: ${{ !cancelled() }}
@@ -149,8 +149,8 @@ jobs:
             -accel on -no-window -gpu swiftshader -no-snapshot -no-audio
             -no-boot-anim -camera-back none -no-metrics
           working-directory: Android
-          script: ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.dheeraj.pocket.sync.MediaCatalogAndroidTest,dev.dheeraj.pocket.sync.RecallIndexAndroidTest
-      - name: Check both test classes ran
+          script: ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.dheeraj.pocket.sync.MediaCatalogAndroidTest,dev.dheeraj.pocket.sync.RecallIndexAndroidTest,dev.dheeraj.pocket.sync.PhoneDigestAndroidTest
+      - name: Check media, search and caption tests ran
         run: |
           python3 scripts/ci/check-tests.py Android/app/build/outputs/androidTest-results/connected \
-            legacyGalleryPublishesOnlyCompletedMedia RecallIndexAndroidTest
+            legacyGalleryPublishesOnlyCompletedMedia RecallIndexAndroidTest PhoneDigestAndroidTest

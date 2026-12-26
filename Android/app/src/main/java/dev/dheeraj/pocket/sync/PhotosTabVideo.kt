@@ -534,17 +534,18 @@ private fun MoviePlayback(uri: Uri?, clip: ByteArray?, modifier: Modifier, activ
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MovieControls(player: MoviePlayer,drag: Float?,dragged: (Float?) -> Unit,bottom: Dp,used: () -> Unit) {
     val t = MaterialTheme.typography
-    val plate = Color.Black.copy(alpha=.6f)
+    val plate = Color.Black.copy(alpha=.7f)
     val ended = player.duration>0 && player.position>=player.duration && !player.playing
     Box(Modifier.fillMaxSize()) {
         if (player.audioOnly) IconButton({ used(); player.toggle() },Modifier.align(Alignment.Center).size(68.dp).background(plate,CircleShape)) {
             Icon(when { player.playing -> Icons.Outlined.Pause; ended -> Icons.Outlined.Replay; else -> Icons.Outlined.PlayArrow },
                 when { player.playing -> "Pause"; ended -> "Play again"; else -> "Play" },Modifier.size(34.dp),tint=Color.White)
         }
-        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom).padding(horizontal=12.dp,vertical=10.dp).widthIn(max=640.dp).fillMaxWidth()
+        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = bottom).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(horizontal=12.dp,vertical=10.dp).widthIn(max=640.dp).fillMaxWidth()
             .background(plate,RoundedCornerShape(16.dp)).padding(start=if (player.audioOnly) 14.dp else 2.dp,end=2.dp),verticalAlignment=Alignment.CenterVertically) {
             if (!player.audioOnly) IconButton({ used(); player.toggle() }) {
                 val running = player.playing || drag != null && player.wanted
@@ -558,8 +559,17 @@ private fun MovieControls(player: MoviePlayer,drag: Float?,dragged: (Float?) -> 
                 onValueChange={ dragged(it); player.seek(it.toLong(),precise=false) },
                 onValueChangeFinished={ player.seek(player.position); dragged(null); used() },
                 valueRange=0f..maxOf(1f,length.toFloat()),enabled=length>0,
-                colors=SliderDefaults.colors(thumbColor=Color.White,activeTrackColor=MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor=Color.White.copy(alpha=.3f)),
+                thumb = {
+                    Box(Modifier.size(if (drag == null) 12.dp else 16.dp).background(Color.White,CircleShape))
+                },
+                track = { slider ->
+                    val fraction = (slider.value / length.coerceAtLeast(1).toFloat()).coerceIn(0f,1f)
+                    Box(Modifier.fillMaxWidth().height(if (drag == null) 4.dp else 6.dp)
+                        .background(Color.White.copy(alpha=.32f),CircleShape)) {
+                        Box(Modifier.fillMaxWidth(fraction).fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.primary,CircleShape))
+                    }
+                },
                 modifier=Modifier.weight(1f).padding(horizontal=10.dp).semantics {
                     contentDescription = if (player.audioOnly) "Audio position" else "Video position"
                     stateDescription = clock(now)+" of "+clock(length)

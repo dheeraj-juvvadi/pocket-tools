@@ -178,8 +178,13 @@ internal fun ReadyScreen(store: PocketStore, open: (String)->Unit, use: (PocketF
                 Column(Modifier.weight(1f)) {
                     Text("Ready",style=t.titleMedium)
                     if (view.available && sync.anywhere) {
-                        val whenText=if (view.updated>0) DateUtils.getRelativeTimeSpanString(view.updated*1000L,
-                            System.currentTimeMillis(),DateUtils.MINUTE_IN_MILLIS).toString() else ""
+                        val now=System.currentTimeMillis()
+                        val whenText=when {
+                            view.updated<=0 -> ""
+                            now/1000-view.updated in 0..59 -> "Just now"
+                            else -> DateUtils.getRelativeTimeSpanString(view.updated*1000L,
+                                now,DateUtils.MINUTE_IN_MILLIS).toString()
+                        }
                         val summary=(view.sources+whenText).filter(String::isNotBlank).joinToString(" · ")
                         val activity=view.activity
                         val line=when {

@@ -24,6 +24,7 @@ internal data class SyncState(
     val folder: String? = null,
     val allMedia: Boolean = false,
     val screenshotLimit: Int = 25,
+    val visualIndex: Boolean = false,
     val access: MediaAccess = MediaAccess.None,
     val media: MediaCounts = MediaCounts(),
     val mediaRevision: Int = 0,
@@ -65,12 +66,14 @@ internal class SiftSync private constructor(private val app: Context) {
     private val hints by lazy { PhotoHints(app) }
     private val assisted = AssistedPhotos(app,{ link?.relay },::unmetered)
     private val screenshotLimit get() = prefs.getInt("screen-limit",25).takeIf { it in listOf(0,10,25,50,100) } ?: 25
+    private val visualIndex get()=usingMedia && (link?.relay?.slot?.let { prefs.getString("visual-slot",null)==it }==true)
+    private val digest by lazy { PhoneDigest(app,ledger.writableDatabase) }
     private val usingMedia get() = prefs.getBoolean("allMedia",false)
     private fun catalog(slot: String) = MediaCatalog(ledger.writableDatabase,slot,link?.pin,screenshotLimit)
     private val automatic get() = prefs.getBoolean("auto", true)
     private val mobile get() = prefs.getBoolean("mobile",false)
     private val mutable = MutableStateFlow(SyncState(mac = link?.name, folder = prefs.getString("name",null),
-        automatic = automatic, mobile=mobile, screenshotLimit=screenshotLimit, anywhere=link?.relay != null, allMedia=usingMedia,
+        automatic = automatic, mobile=mobile, screenshotLimit=screenshotLimit, visualIndex=visualIndex, anywhere=link?.relay != null, allMedia=usingMedia,
         access=library.access,mediaLink=link?.relay != null || prefs.getBoolean("mediaLink",false),
         viaCloud=prefs.getBoolean("cloud",false), last = prefs.getLong("last", 0)))
     val state = mutable.asStateFlow()
@@ -109,7 +112,10 @@ internal class SiftSync private constructor(private val app: Context) {
                 val name = title + " · " + files.files.size + if (files.files.size == 1) " image" else " images"
                 prefs.edit().putString("tree",uri.toString()).putString("name",name).putBoolean("allMedia",false)
                     .remove("generation").apply()
-                if (old?.allMedia == true) catalog(link?.mediaSlot.orEmpty()).reconcile { }
+                if (old?.allMedia == true) {
+                    setVisualIndex(false)
+                    catalog(link?.mediaSlot.orEmpty()).reconcile { }
+                }
                 ledger.retainSources(files.files)
                 if (old?.tree != uri) old?.release()
                 mutable.update { it.copy(folder=name,problem=null,allMedia=false,media=it.media.copy(local=0)) }
@@ -148,20 +154,35 @@ internal class SiftSync private constructor(private val app: Context) {
 
     fun permissionsChanged() = scope.launch {
         val currentAccess = library.access
-        if (state.value.access != currentAccess || usingMedia && currentAccess==MediaAccess.Selected) {
-            mutable.update { it.copy(access=currentAccess) }
-            if (usingMedia) gate.withLock {
-                prefs.edit().remove("generation").apply()
-                runCatching { refreshOrigins() }
-                if (link != null && automatic && unmetered()) start(background=true)
-            }
+        val changed = state.value.access != currentAccess || usingMedia && currentAccess==MediaAccess.Selected
+        if (changed) mutable.update { it.copy(access=currentAccess) }
+        if (currentAccess==MediaAccess.None && visualIndex) setVisualIndex(false)
+        if (usingMedia && (changed || currentAccess != MediaAccess.None)) {
+            refreshLocal(invalidate = changed)
+            if (changed && link != null && automatic && unmetered()) start(background=true)
+        }
+    }
+
+    /** The phone library also works without a Mac, and while sync or the network is off. */
+    private suspend fun refreshLocal(invalidate: Boolean = false) {
+        gate.withLock {
+            if (invalidate) prefs.edit().remove("generation").apply()
+            try { refreshOrigins() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { problem("Couldn’t refresh this phone. Check photo access.") }
         }
     }
 
     private suspend fun refreshOrigins() {
         if (!usingMedia) return
         val generation = library.generation()
-        if (generation != null && prefs.getString("generation",null) == generation) return
+        if (generation != null && prefs.getString("generation",null) == generation) {
+            if (state.value.mediaRevision==0) {
+                val counts=catalog(link?.mediaSlot.orEmpty()).counts()
+                mutable.update { it.copy(media=counts,mediaRevision=1) }
+            }
+            return
+        }
         val peer = catalog(link?.mediaSlot.orEmpty())
         val job = currentCoroutineContext().job
         peer.reconcile { emit -> library.scan({ job.ensureActive() },emit) }
@@ -228,6 +249,69 @@ internal class SiftSync private constructor(private val app: Context) {
             target.delete()
             throw failure
         }
+    }
+
+    /** Opt-in is per pair. Switching phones or revoking library access cancels the current job. */
+    fun setVisualIndex(enabled: Boolean) {
+        val peer=link?.relay
+        if (enabled && (peer==null || !usingMedia || library.access==MediaAccess.None ||
+            !ready.state.value.available || !ready.state.value.enabled)) return
+        val edit=prefs.edit()
+        if (enabled) edit.putString("visual-slot",peer?.slot).remove("retire-visual")
+        else edit.remove("visual-slot").putString("retire-visual",peer?.slot)
+        edit.apply()
+        mutable.update { it.copy(visualIndex=enabled) }
+        if (enabled) {
+            if (visualNetwork()) start()
+        } else scope.launch {
+            gate.withLock {
+                if (!visualIndex && peer?.slot==link?.relay?.slot) {
+                    val box=peer?.let { runCatching { AzureMailbox(it) { }.open() }.getOrNull() }
+                    val cleared=runCatching { digest.clear(box,peer) }.isSuccess
+                    if (box!=null && cleared && prefs.getString("retire-visual",null)==peer.slot)
+                        prefs.edit().remove("retire-visual").apply()
+                }
+            }
+        }
+    }
+
+    private fun visualNetwork(): Boolean = runCatching {
+        val net=app.getSystemService(ConnectivityManager::class.java)
+        val power=app.getSystemService(android.os.PowerManager::class.java)
+        val battery=app.getSystemService(android.os.BatteryManager::class.java)
+        val percent=battery?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        net?.activeNetwork!=null && !net.isActiveNetworkMetered && power!=null && !power.isPowerSaveMode &&
+            (battery?.isCharging==true || percent>=30) &&
+            (Build.VERSION.SDK_INT<29 || power.currentThermalStatus<android.os.PowerManager.THERMAL_STATUS_MODERATE)
+    }.getOrDefault(false)
+
+    /** This is optional and must never fail a file transfer. Even when mobile sync
+     * is enabled, visual analysis runs only on an unmetered connection. */
+    private fun visualBatch(box: Storage,peer: RelayLink,verify: ()->Unit) {
+        try {
+            if (!visualIndex) {
+                if (prefs.getString("retire-visual",null)==peer.slot && link?.relay?.slot==peer.slot) {
+                    digest.clear(box,peer)
+                    prefs.edit().remove("retire-visual").apply()
+                }
+                return
+            }
+            if (!visualNetwork() || !ready.state.value.available || !ready.state.value.enabled) return
+            val index=File(File(File(app.noBackupFilesDir,"ready"),peer.slot),"index")
+            if (index.length() !in 29..1048576) return
+            val grant=ReadyBundle.open(android.util.AtomicFile(index).readFully(),peer)
+            if (!grant.enabled) return
+            val cap=screenshotLimit
+            val check = {
+                verify()
+                if (link?.relay?.slot!=peer.slot || !visualIndex || screenshotLimit!=cap || !visualNetwork() ||
+                    !ready.state.value.enabled || !ready.state.value.available || library.access==MediaAccess.None)
+                    throw SyncFailure(SyncIssue.Denied)
+            }
+            check()
+            digest.exchange(box,peer,grant.key,cap,check)
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* Retry the single pending batch on a later sync. */ }
     }
 
     fun setScreenshotLimit(limit: Int) {
@@ -359,14 +443,20 @@ internal class SiftSync private constructor(private val app: Context) {
 
     /** The connection is scoped to the visible app. The system scheduler takes over on pause. */
     fun visible(): Job = scope.launch {
-        state.map { if (it.automatic && it.mac != null) tree?.tree else null }.distinctUntilChanged().collectLatest { uri ->
+        state.map {
+            val remote = it.automatic && it.mac != null
+            val folder = if (it.allMedia && it.access!=MediaAccess.None || remote) tree?.tree else null
+            folder to remote
+        }.distinctUntilChanged().collectLatest { (uri, remote) ->
             if (uri == null) return@collectLatest
-            foreground()
+            if (remote) foreground()
             LiveScreenshots(app,ScreenshotFolder(app,uri)).listen(
-                link = { link }, unmetered = ::unmetered, busy = { current.get() != null },
+                link = { if (remote) link else null }, unmetered = ::unmetered, busy = { current.get() != null },
                 version = { if (prefs.getBoolean("cloud",false)) null else prefs.getString("version",null) },
                 refresh = { start(background=true).join() },
                 pending = { state.value.mediaWaiting || state.value.media.pending > 0 },
+                localRefresh = { refreshLocal() },
+                acceptAnswer = { visualIndex && ready.state.value.enabled && visualNetwork() },
             )
         }
     }
@@ -466,6 +556,7 @@ internal class SiftSync private constructor(private val app: Context) {
                     mutable.update { it.copy(progress=progress) }
                 }
                 val result = copier.exchange(cloud,relay,list)
+                if (invitation==null) visualBatch(cloud,relay,verify)
                 syncMedia(cloud,relay,copier,source,result,verify,first=invitation!=null)
                 return result
             }
@@ -508,6 +599,7 @@ internal class SiftSync private constructor(private val app: Context) {
                 try {
                     val storage = AzureMailbox(relay,verify).open()
                     val delta = copier.exchange(storage,relay,FolderListing(emptyList()))
+                    visualBatch(storage,relay,verify)
                     if (!directMedia) syncMedia(storage,relay,copier,source,delta,verify)
                     else if (unmetered()) {
                         val remote = catalog(connected.mediaSlot)
@@ -602,6 +694,7 @@ internal class SiftSync private constructor(private val app: Context) {
                 ledger.retainSources(emptyList())
                 if (old != null) runCatching { ledger.clearIndex(old.pin) }
                 val media = catalog(old?.mediaSlot.orEmpty())
+                runCatching { digest.clear(null,old?.relay) }
                 MediaReceiver(app,media).clear()
                 media.clear()
                 prefs.edit().clear().commit()
