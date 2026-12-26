@@ -27,6 +27,137 @@ class MediaCatalogAndroidTest {
         return MediaOrigin(data,Uri.parse("content://test/" + i))
     }
 
+    @Test fun withdrawalScrubsSearchTransferHintsAndImagesButKeepsExplicitSaves() {
+        val removed = mutableSetOf<String>()
+        val pack=token()
+        val detail=token()
+        val ref="a1."+pack+"."+token()+".0.120"
+        val zoom="a1."+detail+"."+token()+".0.77"
+        try {
+            ShotLedger(app,name).useLedger { store ->
+                val db=store.writableDatabase
+                val catalog=MediaCatalog(db,slot,retirePacks={ peer,packs -> assertEquals(slot,peer);removed+=packs })
+                val row=make(2).item.copy(name="PrivateSeaside.mov",seq=101L,words="windsurfing",image=byteArrayOf(44),
+                    album=ref,detail=zoom,cover=3,shape="wide")
+                val saved=row.copy(id=token(),name="Kept.mov",seq=102L)
+                val shared=make(5).item.copy(seq=103L,album=ref)
+                catalog.ingest(listOf(row,saved,shared))
+                val uri=Uri.parse("content://test/explicit")
+                catalog.finished(saved.id,uri)
+                catalog.request(row.id)
+                catalog.progress(row.id,512,row.size)
+                catalog.ingest(listOf(row.copy(seq=83,gone=true)))
+                assertTrue(removed.isEmpty())
+                assertTrue(catalog.available(row.id))
+                assertEquals(1,catalog.counts().pending)
+                catalog.ingest(listOf(row.copy(seq=123,gone=true),saved.copy(seq=124,gone=true)))
+                assertFalse(catalog.available(row.id))
+                assertEquals(setOf(pack,detail),removed)
+                assertEquals(setOf(detail),catalog.unreferenced(removed))
+                catalog.ingest(listOf(row))
+                catalog.preview(row.id,byteArrayOf(99))
+                catalog.progress(row.id,256,333)
+                catalog.finished(row.id,Uri.parse("content://test/stale"))
+                catalog.unavailable(row.id)
+                assertNull(catalog.tile(row.id))
+                assertEquals(0,catalog.requests().size)
+                db.rawQuery("""SELECT name,size,stamp,seq,wanted,offset,saved,image,album,detail FROM media_remote
+                    WHERE slot=? AND id=?""",arrayOf(slot,row.id)).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("Unavailable.mp4",it.getString(0))
+                    assertEquals(listOf(1L,0L,123L,0L,0L),(1..5).map(it::getLong))
+                    assertTrue((6..9).all(it::isNull))
+                }
+                val copy=requireNotNull(catalog.tile(saved.id))
+                assertEquals(saved.name,copy.item.name)
+                assertEquals(saved.size,copy.item.size)
+                assertEquals(uri,copy.saved)
+                assertNull(copy.item.album)
+                assertNull(copy.item.image)
+                assertEquals(0,catalog.ranked("windsurfing",true,null,5,0,PhotoHints(emptyMap()),PhotoAnswer()).count)
+                assertEquals(0,catalog.shelf(true,"privateseaside",null,5).count)
+                for (table in listOf("media_terms","media_covers")) {
+                    db.rawQuery("SELECT 1 FROM $table WHERE slot=? AND id=?",arrayOf(slot,row.id)).use { assertFalse(it.moveToFirst()) }
+                }
+                catalog.ingest(listOf(row.copy(seq=134L)))
+                val restored=requireNotNull(catalog.tile(row.id))
+                assertEquals(row.name,restored.item.name)
+                assertEquals(row.size,restored.item.size)
+                assertEquals(row.date,restored.item.date)
+                assertEquals(1,catalog.ranked("windsurfing",true,null,5,0,PhotoHints(emptyMap()),PhotoAnswer()).count)
+                assertEquals(1,catalog.counts().saved)
+            }
+        } finally { app.deleteDatabase(name) }
+    }
+
+    @Test fun upgradeScrubsWithdrawalsReceivedByThePreviousVersion() {
+        val gone=make(1).item.copy(seq=42L,image=byteArrayOf(33))
+        val live=make(3).item.copy(seq=43L,image=byteArrayOf(22))
+        try {
+            ShotLedger(app,name).useLedger { first ->
+                val db=first.writableDatabase
+                MediaCatalog(db,slot).ingest(listOf(gone,live))
+                db.execSQL("UPDATE media_remote SET gone=1 WHERE slot=? AND id=?",arrayOf(slot,gone.id))
+                db.version=11
+            }
+            ShotLedger(app,name).useLedger { upgraded ->
+                val db=upgraded.writableDatabase
+                val catalog=MediaCatalog(db,slot)
+                assertEquals(1,catalog.counts().mac)
+                assertEquals(live.name,catalog.tile(live.id)?.item?.name)
+                assertArrayEquals(live.image,catalog.tile(live.id)?.item?.image)
+                db.rawQuery("SELECT name,size,stamp,image,seq FROM media_remote WHERE id=?",arrayOf(gone.id)).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("Unavailable.jpg",it.getString(0))
+                    assertEquals(1L,it.getLong(1))
+                    assertEquals(0L,it.getLong(2))
+                    assertTrue(it.isNull(3))
+                    assertEquals(42L,it.getLong(4))
+                }
+                catalog.ingest(listOf(gone))
+                assertNull(catalog.tile(gone.id))
+            }
+        } finally { app.deleteDatabase(name) }
+    }
+
+    @Test fun evictDropsAnInFlightPackWithoutDisturbingItsNeighbour() = runBlocking {
+        val dir=File(app.cacheDir,"album-test-"+UUID.randomUUID())
+        val reader=token("sv=2023-11-03&sp=r&spr=https&sr=c&sig=fictional".toByteArray())
+        val qr="pocket-sift:2:"+token()+":"+token()+":34567::examplemac:pk-00112233445566:"+reader
+        val link=requireNotNull(Invitation.read(qr).link.relay)
+        val key=token()
+        fun makePack(value: String): Pair<AlbumRef,ByteArray> {
+            val blob=RelayPacket.seal(value.toByteArray(),key,"album/1/0")
+            val address="a1."+AlbumRef.digestOf(blob)+"."+key+".0."+blob.size
+            return requireNotNull(AlbumRef.parse(address)) to blob
+        }
+        val (first,secret)=makePack("first")
+        val (next,other)=makePack("other")
+        val entered=CompletableDeferred<Unit>()
+        val finish=CompletableDeferred<Unit>()
+        var online=true
+        val cache=AlbumCache(dir,this,{link},{online}) { _,pack,_ ->
+            if (pack==first.pack) { entered.complete(Unit);finish.await();secret } else other
+        }
+        try {
+            val request=async { cache.read(link,first) }
+            withTimeout(5000) { entered.await() }
+            assertArrayEquals("other".toByteArray(),cache.read(link,next))
+            assertEquals(setOf(first.pack,next.pack),cache.cached(link.slot))
+            cache.evict(link.slot,setOf(first.pack,"../invalid"))
+            finish.complete(Unit)
+            assertNull(request.await())
+            assertFalse(File(dir,link.slot+"/"+first.pack).exists())
+            online=false
+            assertNull(cache.read(link,first))
+            assertArrayEquals("other".toByteArray(),cache.read(link,next))
+            cache.evict(link.slot,setOf(next.pack))
+            assertNull(cache.read(link,next))
+            assertEquals(emptySet<String>(),cache.cached(link.slot))
+        } finally { finish.complete(Unit);cache.clear() }
+        Unit
+    }
+
     @Test fun previewUpgradeAddsBothOptionalAddressesWithoutLosingExistingRows() {
         for (version in listOf(5,6,7)) {
             try {

@@ -229,7 +229,10 @@ private fun ViewerPages(photos: OpenPhotos, sync: SiftSync, close: () -> Unit, o
     var fresh by remember(original?.item?.id) { mutableStateOf<MediaTile?>(null) }
     LaunchedEffect(original?.item?.id, state.mediaRevision, settled) {
         if (!settled || original == null || original.local != null) return@LaunchedEffect
-        try { fresh = sync.galleryTile(original.item.id) }
+        try {
+            fresh = sync.galleryTile(original.item.id)
+            if (fresh==null && state.withdrawals>0 && state.mediaLink) close()
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* Continue to display the known item. */ }
     }

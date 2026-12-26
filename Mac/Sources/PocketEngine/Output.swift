@@ -8,7 +8,7 @@ struct Output {
     let staging: URL
 
     init(folder: URL) throws {
-        guard folder.isFileURL, folder.path.hasPrefix("/"),
+        guard FolderAccess.permits(folder),
               (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             throw EngineError.folderUnavailable
         }
@@ -25,6 +25,7 @@ struct Output {
     }
 
     func removeStaging() {
+        guard FolderAccess.permits(staging) else { return }
         try? FileManager.default.removeItem(at: staging)
     }
 
@@ -38,7 +39,8 @@ struct Output {
         guard files.count == 1, let line = files.first,
               let path = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(2).utf8)),
               path.hasPrefix("/") else { throw EngineError.missingOutput }
-        let media = URL(fileURLWithPath: path)
+        let media = URL(fileURLWithPath: path, isDirectory: false)
+        guard FolderAccess.permits(media), FolderAccess.permits(staging) else { throw EngineError.folderUnavailable }
         let ext = media.pathExtension.lowercased()
         guard MediaExtensions.accepts(ext),
               media.deletingLastPathComponent().resolvingSymlinksInPath().path == staging.resolvingSymlinksInPath().path,

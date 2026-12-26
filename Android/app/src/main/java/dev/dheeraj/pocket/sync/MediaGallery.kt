@@ -75,7 +75,8 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
     val active = if (mac) state.mediaLink else state.allMedia && state.access != MediaAccess.None
     val video = when (kind) { "Videos" -> true; "Photos" -> false; else -> null }
     val source = if (mac) state.mac else null
-    val cache = remember(mac, source, active, state.access, state.screenshotLimit) { GalleryThumbnails() }
+    val withdrawals = if (mac) state.withdrawals else 0
+    val cache = remember(mac, source, active, state.access, state.screenshotLimit, withdrawals) { GalleryThumbnails() }
     var stories by remember(cache) { mutableStateOf<List<PhotoStory>>(emptyList()) }
 
     // Only a single bounded slice is retained, even on a six-figure library.
@@ -133,6 +134,19 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
     }
     BackHandler(viewer == null && (text.isNotEmpty() || story != null)) {
         if (answer != null || asking != null) { leave(); order = PhotoOrder.Newest } else search("")
+    }
+    // A viewer or a fixed selection can outlive the query which created it.
+    // Revalidate just those small in-memory slices when a removal arrives.
+    LaunchedEffect(mac, withdrawals) {
+        if (!mac || withdrawals==0) return@LaunchedEffect
+        val shown = viewer
+        val frozen = picks
+        if (shown!=null && !sync.stillVisible(shown.window().shelf.items) && viewer===shown) {
+            viewer = null
+            window = PhotoWindow()
+            loadedRevision = -1
+        }
+        if (frozen!=null && !sync.stillVisible(frozen) && (answer ?: story?.tiles)===frozen) leave()
     }
     LaunchedEffect(active, source) {
         if (!active) { viewer = null; leave() }

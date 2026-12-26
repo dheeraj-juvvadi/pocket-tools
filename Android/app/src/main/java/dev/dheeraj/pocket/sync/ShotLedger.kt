@@ -7,7 +7,7 @@ import android.net.Uri
 import dev.dheeraj.pocket.PocketFile
 
 /** Receipts, not a filesystem mirror. Removing one copy must not remove or recreate the other. */
-internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 11) {
+internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 12) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE stamps(uri TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL, hash TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE receipts(pin TEXT NOT NULL, hash TEXT NOT NULL, direction INTEGER NOT NULL,
@@ -63,6 +63,8 @@ internal class ShotLedger(context: Context, name: String = "sift-receipts.db") :
             if ("media_origins" in tables && "stamps" in tables) addCaptureLinks(db)
             if ("capture_index" in tables && "capture_words" in tables) RecallIndex.repairScreenLabels(db)
         }
+        if (old < 12 && db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_remote'",null)
+                .use { it.moveToFirst() }) MediaCatalog.scrubWithdrawals(db)
     }
     fun clearIndex(pin: String) {
         writableDatabase.delete("capture_index","pin=?",arrayOf(pin))

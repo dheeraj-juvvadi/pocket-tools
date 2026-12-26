@@ -20,7 +20,7 @@ struct SavedFile: Codable, Identifiable, Equatable {
     let quality: String
     let savedAt: Date
 
-    var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
+    var exists: Bool { FolderAccess.permits(url) && FileManager.default.fileExists(atPath: url.path) }
 }
 
 enum FormatRequest: Hashable {
@@ -99,7 +99,7 @@ final class TransferQueue {
         self.preferences = preferences
         let history = preferences.data(forKey: "pocket.history")
             .flatMap { try? JSONDecoder().decode([SavedFile].self, from: $0) } ?? []
-        self.history = Array(history.filter { $0.url.isFileURL }.prefix(40))
+        self.history = Array(history.prefix(40).filter { FolderAccess.permits($0.url) })
     }
 
     var pendingCount: Int { jobs.filter(\.phase.pending).count }

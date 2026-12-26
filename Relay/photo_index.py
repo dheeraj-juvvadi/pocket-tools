@@ -260,7 +260,9 @@ class Archive:
             self.db.execute("CREATE INDEX IF NOT EXISTS item_visual ON items(visual) WHERE visual IS NOT NULL")
         self.words=collections.defaultdict(set)
         self.last_word=0
+        self.word_revision=None
         self.recall()
+        self.clean_old_words()
 
     def code(self,value):
         return hmac.digest(self.lookup,value.encode(),"sha256")[:12]
@@ -313,8 +315,39 @@ class Archive:
             self.db.execute("INSERT OR IGNORE INTO vocabulary(owner,code,body) VALUES(?,?,?)",
                             (source,self.number("word/"+source+"/"+word),body))
 
+    def prune_words(self,source,removed):
+        """Keep spelling hints only while at least one live item still has the word.
+        Run in the same write transaction as the postings change. Before the old
+        index is upgraded, a missing posting is inconclusive."""
+        if not removed or self.legacy() is not None:return
+        before=self.db.total_changes
+        self.db.executemany("""DELETE FROM vocabulary WHERE owner=? AND code=?
+            AND NOT EXISTS(SELECT 1 FROM postings WHERE term=?)""",
+            ((source,self.number("word/"+source+"/"+word),self.token(source,word))
+             for word in removed if 3<=len(word)<=24 and word.isalpha()))
+        if self.db.total_changes!=before:self.dictionary_changed()
+
+    def dictionary_changed(self):
+        self.db.execute("""INSERT INTO progress VALUES('dictionary',1)
+            ON CONFLICT(name) DO UPDATE SET value=value+1""")
+
+    def clean_old_words(self):
+        if self.legacy() is not None or self.db.execute(
+                "SELECT 1 FROM progress WHERE name='dictionary-clean'").fetchone():return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.recall()
+            for owner,known in list(self.words.items()):self.prune_words(owner,known)
+            self.db.execute("INSERT OR IGNORE INTO progress VALUES('dictionary-clean',1)")
+        self.recall()
+
     def recall(self):
-        """Load words saved since the last call, including by another process."""
+        """Also notice deletions by a separate import or a second worker."""
+        revision=self.db.execute("SELECT value FROM progress WHERE name='dictionary'").fetchone()
+        if self.word_revision!=revision:
+            self.words.clear()
+            self.last_word=0
+            self.word_revision=revision
         for number,owner,body in self.db.execute("SELECT id,owner,body FROM vocabulary WHERE id>? ORDER BY id",(self.last_word,)):
             self.words[owner].add(unseal(self.key,"photo/1/word/"+owner,body).rstrip())
             self.last_word=number
@@ -352,6 +385,7 @@ class Archive:
                 for source,words in fresh.items():self.learn(source,words)
                 self.db.execute("INSERT OR REPLACE INTO progress VALUES('upgrade',?)",(page[-1][0],))
             self.recall()
+        self.clean_old_words()
         return True
 
     def add(self,message):
@@ -361,9 +395,10 @@ class Archive:
         if (source!="mac" and not SLOT.fullmatch(source)) or type(rev)!=int or not 0<rev<10**16:
             raise ValueError("Bad source")
         if not isinstance(items,list) or not 1<=len(items)<=2048:raise ValueError("Bad count")
-        seen,fresh,orphans=set(),set(),set()
+        seen,fresh,orphans,removed=set(),set(),set(),set()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            self.recall()
             for raw in items:
                 key=raw["id"]
                 if not ID.fullmatch(key) or key in seen:raise ValueError("Bad item")
@@ -395,8 +430,11 @@ class Archive:
                     row=self.db.execute("INSERT INTO items(owner,identifier,rev,body) VALUES(?,?,?,?)",
                                         (source,key,rev,packet)).lastrowid
                 found=self.signals(value,look)
-                self.place(source,row,self.signals(previous,look),found)
+                old_terms=self.signals(previous,look)
+                self.place(source,row,old_terms,found)
+                removed.update(old_terms.keys()-found.keys())
                 fresh.update(found)
+            self.prune_words(source,removed-fresh)
             self.learn(source,fresh)
             self.discard(orphans)
         self.recall()
@@ -424,9 +462,10 @@ class Archive:
                     len(tags.encode(errors="replace"))<=280 and (words:=terms(tags))):
                 valid.append((key,digest,[shape,score," ".join(words)]))
         if not valid:raise ValueError("Bad results")
-        kept,fresh,orphans=0,set(),set()
+        kept,fresh,orphans,removed=0,set(),set(),set()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            self.recall()
             for key,digest,look in valid:
                 entry=self.db.execute("SELECT row,rev,body,visual FROM items WHERE owner='mac' AND identifier=?",(key,)).fetchone()
                 if entry and entry[1]>0 and not entry[2]:continue
@@ -451,9 +490,12 @@ class Archive:
                     if not body:continue
                     record=unseal(self.key,"photo/1/record/mac/"+name,body)
                     found=self.signals(record,look)
-                    self.place("mac",row,self.signals(record,before),found)
+                    old_terms=self.signals(record,before)
+                    self.place("mac",row,old_terms,found)
+                    removed.update(old_terms.keys()-found.keys())
                     fresh.update(found)
             self.learn("mac",fresh)
+            self.prune_words("mac",removed)
             self.discard(orphans)
         self.recall()
         return kept
@@ -605,6 +647,7 @@ class Archive:
                 self.db.execute("DELETE FROM "+table+" WHERE row IN (SELECT row FROM items WHERE owner=?)",(source,))
             self.db.execute("DELETE FROM items WHERE owner=?",(source,))
             self.db.execute("DELETE FROM vocabulary WHERE owner=?",(source,))
+            self.dictionary_changed()
         self.words.pop(source,None)
 
 

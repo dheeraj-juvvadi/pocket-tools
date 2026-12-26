@@ -23,8 +23,8 @@ android {
         applicationId = "dev.dheeraj.pocket"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.3.3"
+        versionCode = 10
+        versionName = "1.3.4"
         buildConfigField("String", "UPDATE_ROOT", "\"" + endpoint + "\"")
         buildConfigField("String", "UPDATE_READ", "\"" + access + "\"")
         buildConfigField("String", "UPDATE_KEY", "\"" + verifyKey + "\"")

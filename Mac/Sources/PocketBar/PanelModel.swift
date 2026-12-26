@@ -72,7 +72,9 @@ final class PanelModel {
         completionSound = CompletionSound(rawValue: defaults.string(forKey: "pocket.sound") ?? "") ?? .quiet
         touchFeedback = defaults.object(forKey: "pocket.touch") as? Bool ?? true
         folder = defaults.string(forKey: "pocket.folder").flatMap {
-            $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil
+            guard $0.hasPrefix("/") else { return nil }
+            let saved = URL(fileURLWithPath: $0, isDirectory: true)
+            return FolderAccess.permits(saved) ? saved : nil
         }
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
@@ -82,7 +84,7 @@ final class PanelModel {
         queue.didFinish = { [weak self] file in
             guard let self else { return }
             self.sound.play(self.completionSound)
-            if self.revealOnFinish { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+            if self.revealOnFinish && FolderAccess.permits(file.url) { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
         }
     }
 

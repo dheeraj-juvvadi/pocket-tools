@@ -131,6 +131,42 @@ class RankingTests(unittest.TestCase):
     def note(self,n,tags,digest="D",shape="wide",score=2):
         return [ident(n),digest*43,shape,score,tags]
 
+    def test_removed_spelling_hints_are_source_scoped_and_survive_reopen(self):
+        self.add((18,"video",NOW,"violin.mp4","seashell sunset"),
+                 (19,"photo",NOW,"sky.jpg","sunset"))
+        self.add((18,"video",NOW,"violin.mp4","seashell"),source="c"*32)
+        second=self.open()
+        self.assertIn("seashell",second.words["mac"])
+        self.gone(18)
+        second.recall()
+        for index in (self.archive,second,self.open()):
+            self.assertIn("sunset",index.words["mac"])
+            self.assertNotIn("seashell",index.words["mac"])
+            self.assertNotIn("violin",index.words["mac"])
+            self.assertIn("seashell",index.words["c"*32])
+            self.assertEqual(index.spellings("mac","seashel"),([],[]))
+        self.add((18,"video",NOW,"violin.mp4","seashell"))
+        self.assertIn("seashell",self.archive.words["mac"])
+
+    def test_existing_unreferenced_words_pruned_and_live_tags_preserved(self):
+        self.add((3,"photo",NOW,"evergreen.jpg","orchid"))
+        with self.archive.db:
+            self.archive.learn("mac",["discardedhint"])
+            self.archive.db.execute("DELETE FROM progress WHERE name='dictionary-clean'")
+        self.archive.recall()
+        self.assertIn("discardedhint",self.archive.words["mac"])
+        second=self.open()
+        self.assertNotIn("discardedhint",second.words["mac"])
+        self.assertIn("orchid",second.words["mac"])
+        second.annotate([self.note(3,"traceword")])
+        self.assertIn("traceword",second.words["mac"])
+        second.annotate([self.note(3,"orange roses")])
+        self.assertIn("roses",second.words["mac"])
+        self.assertNotIn("traceword",second.words["mac"])
+        second.annotate([self.note(3,"orchid chrome blue"),self.note(3,"tulip tree green yellow")])
+        self.assertNotIn("chrome",second.words["mac"])
+        self.assertIn("tulip",second.words["mac"])
+
     def test_every_clue_beats_repeated_single_clues(self):
         self.add(*[(n,"photo",stamp(2025,1,1),"red.jpg","red dress wall paint") for n in range(1,60)],
                  (90,"photo",stamp(2019,1,1),"a.jpg","automobile red road"),(91,"photo",stamp(2019,1,1),"b.jpg","car blue"))

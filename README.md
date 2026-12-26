@@ -39,7 +39,9 @@ If Android restarts Pocket while a save picker is open, Photo, Fit to size and t
 
 ### Photo and video sync with Sift
 
-Pocket and Pocket Lite 1.3.1 work with the separate Sift 1.4 app on macOS. Pocket Bar is optional.
+Pocket and Pocket Lite 1.3.4 work with the separate Sift 1.4.5 app on macOS. Pocket Bar is optional.
+
+**Excluded folders.** Sift keeps excluded locations out of discovery, folder monitoring, previews and transfers. Pocket Bar 1.2.1 checks the same local rules before offering a file to Sift or starting a download. Pocket removes withdrawn Mac items from search and discards unreferenced previews when the phone syncs. Files you saved yourself stay on the phone.
 
 1. In Sift, open **All media**. Sift finds supported files in visible personal folders and the folders you add. Select **Connect Apple Photos** to include the Mac Photos library. Give Sift access to the folders and photos you want to share.
 2. Open **Pocket sync**. Leave **Share Mac photos and videos with Pocket** enabled. With a configured private relay you can also enable **Sync anywhere** to pair and sync across networks. Select **Show pairing code**.

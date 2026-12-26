@@ -94,7 +94,7 @@ internal class AlbumCache(
                         if (data != null && (data.size !in 29..AlbumRef.PACK_LIMIT || AlbumRef.digestOf(data) != reference.pack))
                             throw SyncFailure(SyncIssue.Invalid)
                         synchronized(lock) {
-                            if (epoch != generation || current()?.slot != peer.slot) return@async null
+                            if (epoch != generation || reads[id] !== job || current()?.slot != peer.slot) return@async null
                             if (data != null) {
                                 hot[id]=data
                                 if (cached == null) runCatching { save(id,data) }
@@ -141,6 +141,29 @@ internal class AlbumCache(
         files.forEachIndexed { index,old ->
             remaining -= old.length()
             if (remaining<0 || index>=300) old.delete()
+        }
+    }
+
+    /** Retire only the peer's unreferenced encrypted packs. A fetch that was
+     * already under way loses its entry in reads, so it can't refill the cache. */
+    fun cached(slot: String): Set<String> = synchronized(lock) {
+        if (current()?.slot!=slot) return@synchronized emptySet()
+        val prefix = slot + "/"
+        buildSet {
+            File(directory,slot).list()?.filterTo(this) { MediaEntry.key.matches(it) }
+            for (id in hot.keys + reads.keys) if (id.startsWith(prefix)) add(id.removePrefix(prefix))
+        }
+    }
+
+    fun evict(slot: String, packs: Set<String>) = synchronized(lock) {
+        if (current()?.slot!=slot) return@synchronized
+        for (pack in packs) {
+            if (!MediaEntry.key.matches(pack)) continue
+            val id = slot + "/" + pack
+            reads.remove(id)
+            hot.remove(id)
+            misses.remove(id)
+            File(directory,id).delete()
         }
     }
 

@@ -226,7 +226,7 @@ struct FolderButton: View {
     var body: some View {
         let p = Palette(scheme)
         Menu {
-            Button("Open in Finder") { NSWorkspace.shared.open(model.folder) }
+            Button("Open in Finder") { if FolderAccess.permits(model.folder) { NSWorkspace.shared.open(model.folder) } }
             Button("Choose folder…") { model.chooseFolder?() }
             if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
                model.folder.standardizedFileURL != downloads.standardizedFileURL {

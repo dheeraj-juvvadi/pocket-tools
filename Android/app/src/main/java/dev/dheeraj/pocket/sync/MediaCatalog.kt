@@ -72,7 +72,8 @@ internal data class MediaCounts(val local: Int=0, val mac: Int=0, val pending: I
 /** Only provider URIs originating on this phone can be served. Incoming names
  * are display metadata. Remote manifests cannot change the URI of an origin. */
 internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, private val pin: String? = null,
-                            private val screenLimit: Int = 25) {
+                            private val screenLimit: Int = 25,
+                            private val retirePacks: (String, Set<String>) -> Unit = { _,_ -> }) {
     private inline fun <T> transaction(block: () -> T): T {
         db.beginTransactionNonExclusive()
         try {
@@ -165,39 +166,100 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         }
     }
 
+    /** Withdrawals beat every earlier page, including any in-flight preview.
+     * The sequence stays as a replay guard. Only explicit saves keep a name
+     * and location. Those originals belong to the user, outside our cache. */
+    private fun withdraw(row: MediaEntry, removed: MutableSet<String>): Boolean {
+        val id = arrayOf(slot,row.id)
+        db.rawQuery("SELECT seq,album,detail FROM media_remote WHERE slot=? AND id=?",id).use { c ->
+            if (c.moveToFirst()) {
+                if (c.getLong(0)>=row.seq) return false
+                for (index in 1..2) AlbumRef.parse(c.getString(index))?.let { removed.add(it.pack) }
+                db.execSQL("UPDATE media_remote SET seq=?,gone=1,"+REDACT+" WHERE slot=? AND id=?",
+                    arrayOf<Any>(row.seq,slot,row.id))
+            } else {
+                db.execSQL("""INSERT INTO media_remote(slot,id,seq,name,kind,size,stamp,gone)
+                    VALUES(?,?,?,?,?,1,0,1)""",arrayOf<Any>(slot,row.id,row.seq,
+                    if (row.kind=="video") "Unavailable.mp4" else "Unavailable.jpg",row.kind))
+            }
+        }
+        db.delete("media_covers","slot=? AND id=?",id)
+        db.delete("media_terms","slot=? AND id=?",id)
+        return true
+    }
+
     fun ingest(items: List<MediaEntry>) {
         require(items.size in 1..PAGE_SIZE && items.all { it.valid() } && items.map { it.id }.toSet().size == items.size)
         val all = bulk()
+        val removed = mutableSetOf<String>()
+        var withdrawn = false
         transaction<Unit> {
             for (row in items) {
-                val values = arrayOf<Any?>(slot,row.id,row.seq,row.name,row.kind,row.size,row.date,if (row.gone) 1 else 0,
-                    row.image,if (all && !row.gone) 1 else 0,if (row.gone) null else row.album,if (row.gone) null else row.detail, if (ScreenshotFolder.isCaptureName(row.name)) 1 else 0)
+                if (row.gone) {
+                    if (withdraw(row,removed)) withdrawn = true
+                    continue
+                }
+                val shot = if (ScreenshotFolder.isCaptureName(row.name)) 1 else 0
+                val wanted = if (all) 1 else 0
                 db.execSQL("""INSERT OR IGNORE INTO media_remote(slot,id,seq,name,kind,size,stamp,gone,image,wanted,album,detail,shot)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",values)
-                db.execSQL("""UPDATE media_remote SET seq=?,gone=?,image=coalesce(?,image),preview=0,album=?,detail=?,
-                    wanted=CASE WHEN ?=1 OR saved IS NOT NULL THEN 0 ELSE max(wanted,?) END
-                    WHERE slot=? AND id=? AND seq<?""",arrayOf(row.seq,values[7],row.image,values[10],values[11],values[7],values[9],slot,row.id,row.seq))
-                if (pin != null && row.fingerprint != null && !row.gone) {
-                    val existing = db.rawQuery("SELECT uri FROM receipts WHERE pin=? AND hash=? AND direction=1 AND uri IS NOT NULL",
-                        arrayOf(pin,row.fingerprint)).use { if (it.moveToFirst()) it.getString(0) else null }
+                    VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?)""",arrayOf<Any?>(slot,row.id,row.seq,row.name,row.kind,row.size,
+                    row.date,row.image,wanted,row.album,row.detail,shot))
+                // A newer live revision may restore a scrubbed entry. Keep a
+                // locally measured original size and any progress on reissue.
+                db.execSQL("""UPDATE media_remote SET seq=?,gone=0,image=coalesce(?,image),preview=0,album=?,detail=?,
+                    name=CASE WHEN gone=1 AND saved IS NULL THEN ? ELSE name END,
+                    kind=CASE WHEN gone=1 AND saved IS NULL THEN ? ELSE kind END,
+                    stamp=CASE WHEN gone=1 AND saved IS NULL THEN ? ELSE stamp END,
+                    size=CASE WHEN gone=1 AND saved IS NULL THEN ? ELSE size END,
+                    shot=CASE WHEN gone=1 AND saved IS NULL THEN ? ELSE shot END,
+                    wanted=CASE WHEN saved IS NOT NULL THEN 0 ELSE max(wanted,?) END
+                    WHERE slot=? AND id=? AND seq<?""",arrayOf<Any?>(row.seq,row.image,row.album,row.detail,row.name,
+                        row.kind,row.date,row.size,shot,wanted,slot,row.id,row.seq))
+                if (pin != null && row.fingerprint != null) {
+                    val existing = db.rawQuery("""SELECT uri FROM receipts WHERE pin=? AND hash=? AND direction=1
+                        AND uri IS NOT NULL AND EXISTS(SELECT 1 FROM media_remote WHERE slot=? AND id=? AND seq=? AND gone=0)""",
+                        arrayOf(pin,row.fingerprint,slot,row.id,row.seq.toString())).use { if (it.moveToFirst()) it.getString(0) else null }
                     if (existing != null) finished(row.id,Uri.parse(existing))
                 }
-                if (row.gone) {
-                    db.execSQL("DELETE FROM media_covers WHERE slot=? AND id=? AND EXISTS(SELECT 1 FROM media_remote WHERE slot=? AND id=? AND gone=1)",arrayOf(slot,row.id,slot,row.id))
-                    db.execSQL("DELETE FROM media_terms WHERE slot=? AND id=? AND EXISTS(SELECT 1 FROM media_remote WHERE slot=? AND id=? AND gone=1)",arrayOf(slot,row.id,slot,row.id))
-                } else if (!row.words.isNullOrBlank()) {
+                if (!row.words.isNullOrBlank()) {
                     db.execSQL("""INSERT OR REPLACE INTO media_terms(slot,id,words)
                         SELECT slot,id,? FROM media_remote WHERE slot=? AND id=? AND seq=? AND gone=0""",
                         arrayOf<Any>(row.words,slot,row.id,row.seq))
                 }
-                if (!row.gone && row.cover!=null && row.shape!=null) {
+                if (row.cover!=null && row.shape!=null) {
                     db.execSQL("""INSERT OR REPLACE INTO media_covers(slot,id,score,shape)
                         SELECT slot,id,?,? FROM media_remote WHERE slot=? AND id=? AND seq=? AND gone=0""",
                         arrayOf<Any>(row.cover,row.shape,slot,row.id,row.seq))
                 }
             }
-            if (items.any { it.image!=null }) trimPreviews()
+            if (items.any { !it.gone && it.image!=null }) trimPreviews()
         }
+        if (withdrawn) retirePacks(slot,removed)
+    }
+
+    /** Look up individual bytes only for records still available from this peer. */
+    fun available(id: String) = count("SELECT 1 FROM media_remote WHERE slot=? AND id=? AND gone=0",slot,id)!=0
+
+    fun stillVisible(ids: List<String>) = ids.distinct().chunked(PAGE_SIZE).all { group ->
+        val marks = group.joinToString(",") { "?" }
+        count("SELECT count(*) FROM media_remote WHERE slot=? AND (gone=0 OR saved IS NOT NULL) AND id IN ($marks)",
+            slot,*group.toTypedArray())==group.size
+    }
+
+    /** A one-time upgrade may find old cache files whose rows were withdrawn
+     * before pack eviction existed. Return only the unreferenced pack names.
+     * Project a small prefix and bound the set by the physical cache size. */
+    fun unreferenced(candidates: Set<String>): Set<String> {
+        if (candidates.isEmpty()) return emptySet()
+        val unused=candidates.toMutableSet()
+        db.rawQuery("""SELECT substr(album,4,43),substr(detail,4,43) FROM media_remote
+            WHERE slot=? AND gone=0 AND album IS NOT NULL""",arrayOf(slot)).use { rows ->
+            while (unused.isNotEmpty() && rows.moveToNext()) {
+                unused.remove(rows.getString(0))
+                if (!rows.isNull(1)) unused.remove(rows.getString(1))
+            }
+        }
+        return unused
     }
 
     private fun gallerySource(mac: Boolean) = if (mac) "m"+slot else ""
@@ -405,12 +467,12 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         }
     }
     fun progress(id: String, offset: Long, size: Long) =
-        db.execSQL("UPDATE media_remote SET offset=?,size=? WHERE slot=? AND id=?",arrayOf<Any>(offset,size,slot,id))
+        db.execSQL("UPDATE media_remote SET offset=?,size=? WHERE slot=? AND id=? AND gone=0",arrayOf<Any>(offset,size,slot,id))
     fun finished(id: String, uri: Uri) =
-        db.execSQL("UPDATE media_remote SET wanted=0,saved=?,offset=size,preview=0 WHERE slot=? AND id=?",arrayOf(uri.toString(),slot,id))
+        db.execSQL("UPDATE media_remote SET wanted=0,saved=?,offset=size,preview=0 WHERE slot=? AND id=? AND gone=0",arrayOf(uri.toString(),slot,id))
     fun preview(id: String, image: ByteArray?) =
-        db.execSQL("UPDATE media_remote SET preview=-1,image=? WHERE slot=? AND id=?",arrayOf(image,slot,id))
-    fun unavailable(id: String) = db.execSQL("UPDATE media_remote SET wanted=-1 WHERE slot=? AND id=?",arrayOf(slot,id))
+        db.execSQL("UPDATE media_remote SET preview=-1,image=? WHERE slot=? AND id=? AND gone=0",arrayOf(image,slot,id))
+    fun unavailable(id: String) = db.execSQL("UPDATE media_remote SET wanted=-1 WHERE slot=? AND id=? AND gone=0",arrayOf(slot,id))
 
     fun clear() = transaction<Unit> {
         for (table in listOf("media_deliveries","media_remote","media_bulk","media_terms","media_covers")) db.delete(table,"slot=?",arrayOf(slot))
@@ -420,6 +482,19 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
     }
 
     companion object {
+        private const val REDACT = """image=NULL,album=NULL,detail=NULL,preview=0,wanted=0,
+            offset=CASE WHEN saved IS NULL THEN 0 ELSE offset END,
+            name=CASE WHEN saved IS NOT NULL THEN name WHEN kind='video' THEN 'Unavailable.mp4' ELSE 'Unavailable.jpg' END,
+            stamp=CASE WHEN saved IS NULL THEN 0 ELSE stamp END,
+            size=CASE WHEN saved IS NULL THEN 1 ELSE size END,
+            shot=CASE WHEN saved IS NULL THEN 0 ELSE shot END"""
+
+        fun scrubWithdrawals(db: SQLiteDatabase) {
+            // Older builds removed visibility and tags but could leave the
+            // display name or thumbnail on disk until the next cache trim.
+            db.execSQL("UPDATE media_remote SET "+REDACT+" WHERE gone=1")
+        }
+
         const val PAGE_SIZE = 512
         const val PAGE_LIMIT = 1_048_576
         private const val BUCKET = 2_764_800_000L // 32 days, independent of the device time zone.

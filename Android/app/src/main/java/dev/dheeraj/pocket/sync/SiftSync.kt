@@ -28,6 +28,7 @@ internal data class SyncState(
     val access: MediaAccess = MediaAccess.None,
     val media: MediaCounts = MediaCounts(),
     val mediaRevision: Int = 0,
+    val withdrawals: Int = 0,
     val mediaWaiting: Boolean = false,
     val automatic: Boolean = true,
     val mobile: Boolean = false,
@@ -69,7 +70,30 @@ internal class SiftSync private constructor(private val app: Context) {
     private val visualIndex get()=usingMedia && (link?.relay?.slot?.let { prefs.getString("visual-slot",null)==it }==true)
     private val digest by lazy { PhoneDigest(app,ledger.writableDatabase) }
     private val usingMedia get() = prefs.getBoolean("allMedia",false)
-    private fun catalog(slot: String) = MediaCatalog(ledger.writableDatabase,slot,link?.pin,screenshotLimit)
+    private fun catalog(slot: String) = MediaCatalog(ledger.writableDatabase,slot,link?.pin,screenshotLimit) { peer,packs ->
+        if (peer==link?.mediaSlot) mutable.update { it.copy(withdrawals=it.withdrawals+1,mediaRevision=it.mediaRevision+1) }
+        retirePacks(peer,packs)
+    }
+
+    suspend fun stillVisible(tiles: List<MediaTile>) = withContext(Dispatchers.IO) {
+        val key = link?.mediaSlot ?: return@withContext false
+        catalog(key).stillVisible(tiles.map { it.item.id }) && key==link?.mediaSlot
+    }
+
+    private fun retirePacks(slot: String, removed: Set<String>) {
+        if (link?.relay?.slot!=slot || removed.isEmpty()) return
+        val cached=album.cached(slot).intersect(removed)
+        if (cached.isEmpty()) return
+        val documents=ready.state.value.files.flatMap { file -> file.parts.map { it.pack } }
+        album.evict(slot,catalog(slot).unreferenced(cached-documents.toSet()))
+    }
+
+    private fun sweepOldPreviews() {
+        val slot=link?.relay?.slot ?: return
+        if (prefs.getString("pack-sweep-v2",null)==slot || ready.state.value.stale) return
+        retirePacks(slot,album.cached(slot))
+        if (link?.relay?.slot==slot) prefs.edit().putString("pack-sweep-v2",slot).apply()
+    }
     private val automatic get() = prefs.getBoolean("auto", true)
     private val mobile get() = prefs.getBoolean("mobile",false)
     private val mutable = MutableStateFlow(SyncState(mac = link?.name, folder = prefs.getString("name",null),
@@ -93,6 +117,7 @@ internal class SiftSync private constructor(private val app: Context) {
                         history()
                     }
                     ready.local()
+                    runCatching { sweepOldPreviews() }
                     schedule()
                 }
             }
@@ -230,7 +255,7 @@ internal class SiftSync private constructor(private val app: Context) {
 
     /** Private, replaceable input for the editor, created only by an explicit action. */
     suspend fun usePreview(tile: MediaTile,data: PreviewData): Uri = withContext(Dispatchers.IO) {
-        require(link?.relay?.slot==data.slot && MediaEntry.key.matches(tile.item.id))
+        require(link?.relay?.slot==data.slot && MediaEntry.key.matches(tile.item.id) && catalog(data.slot).available(tile.item.id))
         require(if (data.clip) tile.item.kind=="video" && AlbumRef.motion(data.bytes)
             else AlbumRef.picture(data.bytes,fullScreen=true))
         val dir=File(app.cacheDir,"photo-edit").apply { mkdirs() }
@@ -241,7 +266,7 @@ internal class SiftSync private constructor(private val app: Context) {
                 target.writeBytes(data.bytes)
             }
             ensureActive()
-            if (link?.relay?.slot!=data.slot) throw IOException()
+            if (link?.relay?.slot!=data.slot || !catalog(data.slot).available(tile.item.id)) throw IOException()
             dir.listFiles()?.filter { it!=target && it.isFile }?.sortedByDescending { it.lastModified() }
                 ?.drop(23)?.forEach { it.delete() }
             androidx.core.content.FileProvider.getUriForFile(app,app.packageName+".fileprovider",target)
@@ -329,7 +354,9 @@ internal class SiftSync private constructor(private val app: Context) {
         val peer = link?.relay ?: throw IOException()
         val name=tile.item.name.substringBeforeLast('.').take(60)+"-preview."+preview.ext
         if (peer.slot!=preview.slot) throw IOException()
-        return saveDownload(app,name,preview.mime,preview.bytes,destination) { link?.relay?.slot==preview.slot }
+        return saveDownload(app,name,preview.mime,preview.bytes,destination) {
+            link?.relay?.slot==preview.slot && catalog(peer.slot).available(tile.item.id)
+        }
     }
 
     suspend fun preview(tile: MediaTile,highQuality: Boolean=false): PreviewData? = withContext(Dispatchers.IO) {
@@ -348,9 +375,10 @@ internal class SiftSync private constructor(private val app: Context) {
     suspend fun detail(tile: MediaTile): ByteArray? = withContext(Dispatchers.IO) {
         val peer=link?.relay ?: return@withContext null
         val ref=AlbumRef.parse(tile.item.detail) ?: return@withContext null
+        if (!catalog(peer.slot).available(tile.item.id)) return@withContext null
         val bytes=album.read(peer,ref) ?: return@withContext null
         ensureActive()
-        if (peer.slot!=link?.relay?.slot) return@withContext null
+        if (peer.slot!=link?.relay?.slot || !catalog(peer.slot).available(tile.item.id)) return@withContext null
         val usable=if (tile.item.kind=="video") AlbumRef.motion(bytes) else AlbumRef.picture(bytes,fullScreen=true)
         bytes.takeIf { usable }
     }
@@ -358,16 +386,19 @@ internal class SiftSync private constructor(private val app: Context) {
     suspend fun thumbnail(tile: MediaTile): ByteArray? = withContext(Dispatchers.IO) {
         val file = tile.saved ?: tile.local
         if (file != null) return@withContext runCatching { library.thumbnail(file,tile.item.kind=="video") }.getOrNull()
+        val slot = link?.mediaSlot ?: return@withContext null
+        val media = catalog(slot)
+        if (!media.available(tile.item.id)) return@withContext null
         val online = link?.relay
         val ref = AlbumRef.parse(tile.item.album)
         if (online != null && ref != null) {
             val preview = album.read(online,ref)
+            if (link?.mediaSlot != slot || !media.available(tile.item.id)) return@withContext null
             if (preview != null && AlbumRef.picture(preview)) return@withContext preview
         }
         if (tile.item.image != null) return@withContext tile.item.image
         if (tile.preview==0) {
-            val slot = link?.mediaSlot ?: return@withContext null
-            catalog(slot).request(tile.item.id,preview=true)
+            media.request(tile.item.id,preview=true)
             kickMedia(preview=true)
         }
         null

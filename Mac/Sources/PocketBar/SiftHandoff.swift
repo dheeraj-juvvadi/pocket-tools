@@ -1,4 +1,5 @@
 import AppKit
+import PocketEngine
 
 /// Optional, local handoff. Only offer a saved, compatible movie to a Sift build that accepts files.
 @MainActor
@@ -6,7 +7,7 @@ enum SiftHandoff {
     static let identifier = "dev.dheeraj.sift"
 
     static func supports(_ url: URL) -> Bool {
-        url.isFileURL && ["mp4", "mov", "m4v", "mpg", "mpeg", "avi", "3gp"].contains(url.pathExtension.lowercased())
+        FolderAccess.permits(url) && ["mp4", "mov", "m4v", "mpg", "mpeg", "avi", "3gp"].contains(url.pathExtension.lowercased())
     }
 
     static func canReceive(_ info: [String: Any]?) -> Bool {

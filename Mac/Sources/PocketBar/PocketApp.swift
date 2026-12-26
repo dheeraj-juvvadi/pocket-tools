@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import PocketEngine
 
 @main
 enum PocketApp {
@@ -138,7 +139,9 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.performClose(nil)
         AppUpdates.shared.check()
     }
-    @objc private func openFolder() { NSWorkspace.shared.open(model.folder) }
+    @objc private func openFolder() {
+        if FolderAccess.permits(model.folder) { NSWorkspace.shared.open(model.folder) }
+    }
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func present() {
@@ -161,13 +164,16 @@ final class PocketDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.directoryURL = model.folder
+        if FolderAccess.permits(model.folder) { panel.directoryURL = model.folder }
         panel.prompt = "Choose folder"
         popover.behavior = .applicationDefined
         panel.begin { [weak self] answer in
             guard let self else { return }
             self.popover.behavior = .transient
-            if answer == .OK, let url = panel.url { self.model.folder = url }
+            if answer == .OK, let url = panel.url {
+                if FolderAccess.permits(url) { self.model.folder = url }
+                else { self.model.error = "This folder is excluded. Choose another save location." }
+            }
             self.present()
         }
     }
