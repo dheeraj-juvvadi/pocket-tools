@@ -16,7 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.dheeraj.pocket.BuildConfig
 
@@ -35,19 +36,20 @@ internal fun UpdateRow(center: UpdateCenter) {
         UpdatePhase.Available -> "New version · " + latest?.version
         UpdatePhase.Downloading -> "Downloading · " + ui.progress + "%"
         UpdatePhase.Verifying -> "Verifying update…"
-        UpdatePhase.Ready -> "Ready to install · " + latest?.version
-        UpdatePhase.Permission -> "Allow updates from Pocket in Android settings, then tap Install."
+        UpdatePhase.Ready -> "Verified · " + latest?.version
+        UpdatePhase.Saved -> "Saved and verified. Open the APK in Files to install."
         UpdatePhase.Unsupported -> "The latest version needs a different Android version or processor."
         UpdatePhase.Idle -> "Version " + BuildConfig.VERSION_NAME
     }
     var open by rememberSaveable { mutableStateOf(false) }
     var last by remember { mutableStateOf(ui.phase) }
-    LifecycleResumeEffect(center) {
-        center.permissionReturned()
-        onPauseOrDispose { }
+    var exporting by rememberSaveable { mutableStateOf("") }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
+        if (uri != null) center.export(uri,exporting)
+        exporting = ""
     }
     LaunchedEffect(ui.phase) {
-        if (last == UpdatePhase.Verifying && ui.phase == UpdatePhase.Ready)
+        if (last == UpdatePhase.Verifying && ui.phase in setOf(UpdatePhase.Ready,UpdatePhase.Saved) && ui.problem == null)
             touch.performHapticFeedback(HapticFeedbackType.Confirm)
         last = ui.phase
     }
@@ -68,8 +70,13 @@ internal fun UpdateRow(center: UpdateCenter) {
                 }
                 UpdatePhase.Downloading -> TextButton(center::cancel) { Text("Cancel") }
                 UpdatePhase.Verifying, UpdatePhase.Checking -> CircularProgressIndicator(Modifier.padding(end=14.dp).size(20.dp),strokeWidth=2.dp)
-                UpdatePhase.Permission, UpdatePhase.Ready -> Button({ center.install(context) }) {
-                    Text(if (ui.phase == UpdatePhase.Permission) "Allow" else "Install")
+                UpdatePhase.Saved, UpdatePhase.Ready -> Button({
+                    if (latest != null) {
+                        exporting = latest.fileName
+                        save.launch("Pocket-" + latest.version + ".apk")
+                    }
+                }) {
+                    Text(if (ui.phase == UpdatePhase.Saved) "Save again" else "Save APK")
                 }
                 else -> TextButton({ open = true; center.check() }) { Text("Check now") }
             }

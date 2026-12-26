@@ -41,6 +41,13 @@ def parse(raw, now):
 
 
 def stale(name, size, age):
+    if name in {"photo/query","photo/answer","ready/activity"}:
+        return size<29 or size>{"photo/query":4096,"photo/answer":16384,"ready/activity":1024}[name] or age>600
+    if name in {"ready/view","ready/files","ready/check"}:
+        ceiling = {"ready/view":196608,"ready/files":1048576,"ready/check":1}[name]
+        return size < 1 or size > ceiling or (name == "ready/check" and age > 3600)
+    if name == "view" or re.fullmatch(r"v[qr]/[a-zA-Z0-9_-]{43}", name):
+        return size not in range(1,(512*1024 if name.startswith("vr/") else 1)+1) or age > 900
     return (not re.fullmatch(r"(m|p|am|ap|i|ai|a?c[mp]|[qb][mp])/[a-zA-Z0-9_-]{43}", name) or
             size > (1024 if name.startswith("a") else BODY_LIMIT) or
             age > (30 if name.startswith("a") else 14) * PERIOD)
@@ -233,6 +240,12 @@ def main():
     logging.disable(logging.CRITICAL)
     storage = Azure(os.environ["POCKET_ACCOUNT"], os.environ["POCKET_PREFIX"])
     broker = Broker(storage)
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from album import Album, PreviewDisk, MAX_TOTAL
+    # Reserve part of the same 10 GB allowance for an encrypted search index,
+    # its bounded write journal and the reusable vocabulary.
+    album = Album(storage, PreviewDisk(capacity=MAX_TOTAL-320_000_000))
     previous = None
     backoff = 5
     while True:
@@ -250,7 +263,21 @@ def main():
         if status != previous:
             print(status, flush=True)
             previous = status
-        time.sleep(delay)
+        # Album work has its own cadence. Never accelerate the control-plane
+        # loop on a busy scroll, or fail a pairing because of a preview error.
+        until = time.monotonic() + delay
+        while time.monotonic() < until:
+            now = int(time.time())
+            try:
+                album.tick(now, broker.active)
+                due = album.next_in
+                if broker.active and broker.active.get("mode") == "linked":
+                    due = min(due,album.next_view)
+                pause = max(0.2,due-time.time())
+            except Exception as exc:
+                print("preview retry", type(exc).__name__, flush=True)
+                pause = delay
+            time.sleep(max(0,min(until-time.monotonic(),pause)))
 
 
 if __name__ == "__main__":

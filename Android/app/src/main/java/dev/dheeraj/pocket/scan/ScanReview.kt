@@ -96,7 +96,7 @@ import kotlinx.coroutines.flow.drop
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal enum class ScannerPanel { Review, Inspect, Crop, Finish, Export, Add, Discard, Remove }
+internal enum class ScannerPanel { Review, Inspect, Crop, Finish, Export, Add, Discard, Remove, Camera, Auto }
 
 @Composable
 internal fun ScanReview(model: ScannerModel, wide: Boolean, back: () -> Unit, open: (ScannerPanel) -> Unit) {

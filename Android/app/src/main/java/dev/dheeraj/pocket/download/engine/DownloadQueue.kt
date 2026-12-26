@@ -1,6 +1,8 @@
 package dev.dheeraj.pocket.download.engine
 
 import dev.dheeraj.pocket.download.engine.TransferProgress.Stage
+import dev.dheeraj.pocket.storage.SpaceBudget
+import dev.dheeraj.pocket.storage.SpaceFull
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -32,6 +34,7 @@ internal class DownloadQueue(
     private val clock: () -> Long = System::currentTimeMillis,
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val onEnd: (DownloadRecord) -> Unit = {},
+    private val space: SpaceBudget? = null,
 ) {
     private class Entry(var record: DownloadRecord, val request: DownloadRequest, var quality: Quality? = null) {
         var job: Job? = null
@@ -200,6 +203,15 @@ internal class DownloadQueue(
     private suspend fun work(entry: Entry, run: Int) {
         val folder = File(root, entry.record.id)
         cleaning[entry.record.id]?.join()
+        val budget = space ?: return transferToShelf(entry, run, folder)
+        val lease = budget.open(folder)
+        lease.use { withContext(it) { transferToShelf(entry, run, folder) } }
+        // A native downloader can overshoot between two samples. Reclaim any excess
+        // only after the writer has stopped and released the directory.
+        if (entry.record.error == EngineError.NO_SPACE) budget.collect()
+    }
+
+    private suspend fun transferToShelf(entry: Entry, run: Int, folder: File) {
         var lookedUpAgain = false
         var drops = 0
         while (true) {
@@ -216,6 +228,9 @@ internal class DownloadQueue(
                 return
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: SpaceFull) {
+                fail(entry, run, EngineError.NO_SPACE)
+                return
             } catch (e: EngineException) {
                 val dropped = !network.isOnline || e.error == EngineError.OFFLINE
                 if (dropped && drops++ < MAX_DROPS) {

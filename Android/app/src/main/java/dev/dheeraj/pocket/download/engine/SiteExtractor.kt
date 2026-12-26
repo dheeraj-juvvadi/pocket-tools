@@ -183,7 +183,8 @@ internal class SiteExtractor(private val ytDlp: YtDlp, private val mux: MuxSuppo
             "--no-playlist", "--no-warnings", "--socket-timeout", "20", "--extractor-retries", "2",
         )
 
-        fun downloadArguments(plan: Plan.Site, folder: File): List<String> = COMMON + listOf(
+        fun downloadArguments(plan: Plan.Site, folder: File, limit: Long? = null): List<String> = COMMON +
+            (if (limit == null) emptyList() else listOf("--max-filesize", limit.toString())) + listOf(
             "--playlist-items", "${plan.index ?: 1}", "--format", plan.formats.joinToString(","),
             "--paths", folder.path, "--output", "%(format_id)s.%(ext)s", "--restrict-filenames",
             // The native HLS reader needs no ffmpeg, and PlatformMuxer does the rewrapping.
@@ -206,7 +207,7 @@ internal class SiteExtractor(private val ytDlp: YtDlp, private val mux: MuxSuppo
         private val rules = listOf(
             "Unsupported URL|not currently live|No video formats found|no (?:video|media) (?:in|could|was)" to EngineError.NO_MEDIA,
             "\\bDRM\\b" to EngineError.PROTECTED,
-            "No space left" to EngineError.NO_SPACE,
+            "No space left|larger than max-filesize|larger than allowed" to EngineError.NO_SPACE,
             "not a bot|HTTP Error 403|Forbidden" to EngineError.REFUSED,
             "HTTP Error 429|Too Many Requests|rate.?limit" to EngineError.RATE_LIMITED,
             "geo.?restrict|(?:in|from) your (?:country|location|region)|HTTP Error 451" to EngineError.REGION_BLOCKED,

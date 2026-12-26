@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import dev.dheeraj.pocket.scan.PairingScanner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +46,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.dheeraj.pocket.R
+import dev.dheeraj.pocket.storage.StorageSettings
 import dev.dheeraj.pocket.extras.QrReader
 import dev.dheeraj.pocket.ui.*
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +67,7 @@ internal class SyncActions(
     val stop: () -> Unit,
     val forget: () -> Unit,
     val retry: (() -> Unit)? = null,
+    val screenshotLimit: (Int) -> Unit = {},
 )
 
 private class LocalTree : ActivityResultContracts.OpenDocumentTree() {
@@ -108,6 +112,16 @@ internal fun SiftScreen(sync: SiftSync, back: () -> Unit, search: () -> Unit, ga
         }
     }
     val access = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { sync.selectLibrary() }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    fun playScan() {
+        val message = "Google’s scanner isn’t available. Try the Pocket camera or choose an image."
+        runCatching {
+            val settings = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
+            GmsBarcodeScanning.getClient(context,settings).startScan()
+                .addOnSuccessListener { pair(it.rawValue) }
+                .addOnFailureListener { sync.problem(message) }
+        }.onFailure { sync.problem(message) }
+    }
     val actions = SyncActions(
         gallery = gallery, library = {
             if (PhoneMedia(context).access == MediaAccess.All) sync.selectLibrary()
@@ -117,15 +131,7 @@ internal fun SiftScreen(sync: SiftSync, back: () -> Unit, search: () -> Unit, ga
             runCatching { picker.launch(ScreenshotFolder.suggested) }
                 .onFailure { sync.problem("Open the Android Files app to enable folder selection.") }
         },
-        scan = {
-            val message = "Scanner unavailable. Choose a picture of the QR code or paste the code from Sift."
-            runCatching {
-                val settings = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
-                GmsBarcodeScanning.getClient(context,settings).startScan()
-                    .addOnSuccessListener { pair(it.rawValue) }
-                    .addOnFailureListener { sync.problem(message) }
-            }.onFailure { sync.problem(message) }
-        },
+        scan = { scanning = true },
         paste = {
             val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
             val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.take(769)?.toString()
@@ -134,9 +140,14 @@ internal fun SiftScreen(sync: SiftSync, back: () -> Unit, search: () -> Unit, ga
         image = { runCatching { image.launch(arrayOf("image/*")) }.onFailure { sync.problem("No image picker available.") } },
         sync = { sync.start() }, auto = sync::automatic, mobile = sync::mobile, stop = sync::stop, forget = sync::forget,
         search = search,
+        screenshotLimit = { sync.setScreenshotLimit(it) },
         retry = if (sync.hasPending()) ({ sync.retryPending() }) else null,
     )
-    SiftPage(state,actions,back,open)
+    if (scanning) PairingScanner(
+        onBack={ scanning=false },onCode={ scanning=false; pair(it) },
+        onImage={ scanning=false; actions.image() },onPaste={ scanning=false; actions.paste() },
+        onPlayScan={ scanning=false; playScan() }
+    ) else SiftPage(state,actions,back,open)
 }
 
 internal fun readPairingImage(context: Context, uri: Uri): String? {
@@ -168,6 +179,8 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
     val paired = state.mac != null
     val hasFolder = !state.folder.isNullOrBlank()
     var confirm by remember { mutableStateOf(false) }
+    var trashed by remember(state.mac) { mutableStateOf(emptySet<Uri>()) }
+    val recent = state.files.filterNot { it.uri in trashed }.take(state.screenshotLimit.coerceIn(0, 100))
     val feedback = LocalHapticFeedback.current
     Column(Modifier.fillMaxSize()) {
         Header("Photo & video sync",back) {
@@ -208,7 +221,7 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
             if (paired && state.mediaLink || state.allMedia && hasFolder) {
                 Row(Modifier.fillMaxWidth().heightIn(min=70.dp).clickable(role=Role.Button,onClick=action.gallery)
                     .padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                    GalleryFan(state.files)
+                    GalleryFan(recent)
                     Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                         Text("Browse library",style=t.titleSmall)
                         Text(if (state.media.pending>0) state.media.pending.toString() + " originals waiting" else if (state.mediaLink)
@@ -218,9 +231,9 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
                 }
                 HorizontalDivider(color=c.outlineVariant)
             }
-            if (paired && (state.indexed > 0 || state.files.isNotEmpty())) {
+            if (paired && (state.indexed > 0 || recent.isNotEmpty())) {
                 Row(Modifier.fillMaxWidth().heightIn(min=50.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Text(if (state.files.isEmpty()) "Phone search" else "From your Mac",style=t.titleLarge,modifier=Modifier.weight(1f))
+                    Text(if (recent.isEmpty()) "Phone search" else "From your Mac",style=t.titleLarge,modifier=Modifier.weight(1f))
                     if (state.indexed > 0) TextButton(action.search) {
                         Icon(Icons.Outlined.Search,null,Modifier.size(17.dp))
                         Spacer(Modifier.width(5.dp))
@@ -228,7 +241,7 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
                     }
                 }
                 LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    items(state.files,key={ it.uri.toString() }) { file ->
+                    items(recent,key={ it.uri.toString() }) { file ->
                         FilePicture(file,Modifier.width(110.dp).height(75.dp).clip(RoundedCornerShape(12.dp))
                             .background(c.surfaceContainer)
                             .clickable(role=Role.Button) { open(file.uri) }
@@ -276,7 +289,7 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
                         Icon(Icons.Outlined.SignalCellularAlt,null,Modifier.size(24.dp),tint=c.onSurfaceVariant)
                         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                             Text("Use mobile data",style=t.titleSmall)
-                            Text("Full size. Data charges may apply.",style=t.bodySmall,color=c.onSurfaceVariant)
+                            Text("Data charges may apply.",style=t.bodySmall,color=c.onSurfaceVariant)
                         }
                         Switch(state.mobile,{ enabled ->
                             feedback.performHapticFeedback(if (enabled) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
@@ -285,12 +298,14 @@ internal fun SiftPage(state: SyncState, action: SyncActions, back: () -> Unit, o
                     }
                 }
             }
+            if (hasFolder || paired) StorageSettings(state.screenshotLimit, action.screenshotLimit, paired) {
+                trashed = trashed + it
+            }
             HorizontalDivider(color=c.outlineVariant)
             Text(when {
-                state.allMedia && !paired -> "Screenshots copy automatically. Sift can browse the other previews and request originals when paired."
-                hasFolder && !paired -> "Pairing sends these screenshots to Sift. Sync anywhere queues encrypted copies on Azure for up to 14 days."
-                state.mediaLink -> "Encrypted · Originals go to Pictures/Sift or Movies/Sift."
-                else -> "Mac screenshots go to " + ScreenshotFolder.destination + ". Deleting one copy leaves the other intact."
+                hasFolder && !state.allMedia -> "This limit also applies to screenshots sent from this folder. Sync anywhere queues encrypted copies on Azure for up to 14 days. Mac originals stay on your Mac until you save them."
+                hasFolder && !paired -> "Pairing shares previews with Sift. Mac originals stay on your Mac until you save them."
+                else -> "Mac previews stay in Pocket. Only originals you choose to save appear in Gallery."
             },
                 Modifier.fillMaxWidth().padding(top=if (paired) 10.dp else 16.dp),style=t.bodySmall,color=c.onSurfaceVariant)
             if (state.skipped > 0 && !state.busy) {

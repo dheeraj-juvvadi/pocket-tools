@@ -158,7 +158,7 @@ class ScreenshotSyncAndroidTest {
                 wire.authenticate(link)
                 assertEquals(setOf(shot.hash),wire.missing(listOf(shot.hash)))
                 val mac = wire.list(0).first.single()
-                assertEquals(CopyStats(1,1,0),transfer.exchange(wire,listing))
+                assertEquals(CopyStats(1,1,0),transfer.exchange(wire,listing,pull=true))
                 val saved = db.recent(link.pin).single()
                 assertEquals(mac.hash,resolver.openInputStream(saved.uri)!!.use { Shot.hash(it).first })
             }
@@ -171,7 +171,7 @@ class ScreenshotSyncAndroidTest {
                         wire.authenticate(link)
                         if (wire.list(0).first.size != 2) throw IOException("Waiting for Sift to relaunch")
                         assertTrue(wire.missing(listOf(shot.hash)).isEmpty())
-                        assertEquals(CopyStats(),transfer.exchange(wire,listing))
+                        assertEquals(CopyStats(),transfer.exchange(wire,listing,pull=true))
                     }
                     repeated = true
                 } catch (e: IOException) {

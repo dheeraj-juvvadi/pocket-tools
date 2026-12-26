@@ -108,7 +108,8 @@ internal class Storage(private val base: String,private val sas: String,private 
             con.setFixedLengthStreamingMode(length)
             con.outputStream.buffered(64*1024).use(write)
             val status = con.responseCode
-            if (status != 201 && (unique || status != 412)) failure(status)
+            val exists = status == 412 || (status == 409 && con.getHeaderField("x-ms-error-code") == "BlobAlreadyExists")
+            if (status != 201 && (unique || !exists)) failure(status)
         }
     }
 

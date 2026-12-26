@@ -40,7 +40,7 @@ cd /opt/pocket-link
 stage="$(mktemp -d /opt/pocket-link/.deploy.XXXXXX)"
 trap 'rm -rf "$stage"' EXIT
 """
-    for file in ["agent.py", "pocket-link.service", "requirements.txt", "sorter.py", "pocket-sort.service"]:
+    for file in ["agent.py", "album.py", "ready.py", "ready_reader.py", "requests_index.py", "photo_index.py", "vision.py", "pocket-link.service", "requirements.txt", "sorter.py", "pocket-sort.service"]:
         content = (ROOT / file).read_bytes()
         data = base64.b64encode(content).decode()
         check = hashlib.sha256(content).hexdigest()
@@ -49,7 +49,13 @@ trap 'rm -rf "$stage"' EXIT
     shell += f"""printf 'POCKET_ACCOUNT=%s\\nPOCKET_PREFIX=%s\\n' '{account}' '{prefix}' > "$stage/pocket-link.env"
 ./venv/bin/python -m pip --disable-pip-version-check --no-cache-dir -q install --only-binary=:all: -r "$stage/requirements.txt"
 ./venv/bin/python -m pip check
-./venv/bin/python -m py_compile "$stage/agent.py" "$stage/sorter.py"
+./venv/bin/python -m py_compile "$stage"/*.py
+for part in ready ready_reader requests_index photo_index vision; do
+    install -m 644 "$stage/$part.py" "./$part.new"
+    mv "./$part.new" "./$part.py"
+done
+install -m 644 "$stage/album.py" ./album.new
+mv album.new album.py
 install -m 644 "$stage/sorter.py" ./sorter.new
 mv sorter.new sorter.py
 install -m 644 "$stage/pocket-sort.service" /etc/systemd/system/pocket-sort.service

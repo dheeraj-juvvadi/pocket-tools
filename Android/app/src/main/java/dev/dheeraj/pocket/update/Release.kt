@@ -21,16 +21,22 @@ internal class Release private constructor(
 
     fun verify(file: File, check: () -> Unit = {}): Boolean {
         if (!file.isFile || file.length() != bytes) return false
+        return file.inputStream().use { verifyStream(it,check) }
+    }
+
+    fun verifyStream(input: java.io.InputStream,check: () -> Unit = {}): Boolean {
         val hash = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val b = ByteArray(64 * 1024)
-            while (true) {
-                check()
-                val read = input.read(b)
-                if (read <= 0) break
-                hash.update(b,0,read)
-            }
+        val b = ByteArray(64 * 1024)
+        var length = 0L
+        while (true) {
+            check()
+            val read = input.read(b)
+            if (read < 0) break
+            length += read
+            if (read == 0 || length > bytes) return false
+            hash.update(b,0,read)
         }
+        if (length != bytes) return false
         val expected = ByteArray(32) { digest.substring(2 * it,2 * it + 2).toInt(16).toByte() }
         return MessageDigest.isEqual(hash.digest(), expected)
     }

@@ -5,6 +5,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
+import dev.dheeraj.pocket.storage.SpaceBudget
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -51,6 +52,8 @@ internal class PlatformMuxer(private val support: MuxSupport) : Muxer {
 
                 val file = File(folder, "finished." + if (picture == null && container == Container.MP4) "m4a" else container.extension)
                 output = file
+                val work = currentCoroutineContext()[SpaceBudget.Work]
+                work?.prepare()
                 val writer = MediaMuxer(
                     file.path,
                     if (container == Container.MP4) MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4 else MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM,
@@ -61,6 +64,7 @@ internal class PlatformMuxer(private val support: MuxSupport) : Muxer {
                 writer.start()
                 copy(tracks, writer, onProgress)
                 writer.stop()
+                work?.checkExternal()
                 finished = true
                 file
             } catch (e: IOException) {
@@ -112,6 +116,7 @@ internal class PlatformMuxer(private val support: MuxSupport) : Muxer {
     }
 
     private suspend fun copy(tracks: List<Track>, muxer: MediaMuxer, onProgress: (Float) -> Unit) {
+        val work = currentCoroutineContext()[SpaceBudget.Work]
         var buffer = ByteBuffer.allocateDirect(FIRST_BUFFER)
         val info = MediaCodec.BufferInfo()
         val duration = tracks.maxOf { if (it.format.containsKey(MediaFormat.KEY_DURATION)) it.format.getLong(MediaFormat.KEY_DURATION) else 0 }
@@ -122,6 +127,7 @@ internal class PlatformMuxer(private val support: MuxSupport) : Muxer {
             buffer = fitted(track.extractor, buffer)
             val size = track.extractor.readSampleData(buffer, 0)
             if (size < 0) break
+            work?.beforeWrite(size.toLong())
             val time = track.time
             val flags = if (track.extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
             val frames = if (track.codec == Codec.AAC) Adts.frames(buffer, size) else emptyList()

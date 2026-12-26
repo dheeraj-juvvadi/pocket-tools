@@ -1,8 +1,12 @@
 package dev.dheeraj.pocket.download.engine
 
 import dev.dheeraj.pocket.download.engine.TransferProgress.Stage
+import dev.dheeraj.pocket.storage.SpaceBudget
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -26,6 +30,8 @@ internal class Transfer(
             is Plan.Dash -> listOfNotNull(plan.video, plan.audio).size
             is Plan.Site -> plan.formats.size
         }
+        val work = currentCoroutineContext()[SpaceBudget.Work]
+        val limit = work?.prepare(if (parts > 1) quality.workingBytes else quality.downloadBytes ?: 0L)
         val tally = Tally(quality.downloadBytes, parts, clock, report)
         val soundOnly = quality.kind == Quality.Kind.AUDIO
         val tracks = when (plan) {
@@ -42,10 +48,11 @@ internal class Transfer(
                 }
                 segmented(folder, plan.referer, tally, find(plan.video), find(plan.audio))
             }
-            is Plan.Site -> site(plan, quality.bytes != null, folder, tally).let { if (soundOnly) Tracks(null, it.video) else it }
+            is Plan.Site -> site(plan, quality.bytes != null, folder, tally, limit).let { if (soundOnly) Tracks(null, it.video) else it }
         }
         report(TransferProgress(Stage.PROCESSING))
         return finish(tracks, quality, folder) { report(TransferProgress(Stage.PROCESSING, it)) }
+            .also { work?.checkExternal() }
     }
 
     private suspend fun hls(url: String?, referer: String?): List<Piece>? =
@@ -66,24 +73,45 @@ internal class Transfer(
         Tracks(first?.await(), second?.await())
     }
 
-    private suspend fun site(plan: Plan.Site, sized: Boolean, folder: File, tally: Tally): Tracks {
+    private suspend fun site(plan: Plan.Site, sized: Boolean, folder: File, tally: Tally, limit: Long?): Tracks = coroutineScope {
         val saved = ConcurrentHashMap<String, File>()
         val runner = ytDlp ?: throw EngineException(EngineError.NEEDS_FULL_EDITION)
-        val result = runner.run(SiteExtractor.downloadArguments(plan, folder)) { line ->
-            if (line.startsWith(SiteExtractor.PROGRESS)) {
-                val fields = line.removePrefix(SiteExtractor.PROGRESS).split('|', limit = 4)
-                fun bytes(index: Int) = fields.getOrNull(index)?.toDoubleOrNull()?.toLong()?.takeIf { it > 0 }
-                val done = bytes(0) ?: 0
-                // yt-dlp first guesses from a stream's tiny header, so a known size or more data is better.
-                tally.update(fields.last(), done, bytes(1) ?: bytes(2).takeIf { !sized && done >= TRUSTED_BYTES })
-            } else if (line.startsWith(SiteExtractor.SAVED)) {
-                val fields = line.removePrefix(SiteExtractor.SAVED).split('|', limit = 2)
-                if (fields.size == 2) saved[fields[0]] = File(fields[1])
+        val work = currentCoroutineContext()[SpaceBudget.Work]
+        val monitor = work?.let {
+            launch {
+                while (true) {
+                    delay(200)
+                    it.checkExternal()
+                }
             }
         }
+        val args = SiteExtractor.downloadArguments(plan, folder, limit)
+        val result = try {
+            runner.run(args) { line ->
+                if (line.startsWith(SiteExtractor.PROGRESS)) {
+                    val fields = line.removePrefix(SiteExtractor.PROGRESS).split('|', limit = 4)
+                    fun bytes(index: Int) = fields.getOrNull(index)?.toDoubleOrNull()?.toLong()?.takeIf { it > 0 }
+                    val done = bytes(0) ?: 0
+                    // yt-dlp first guesses from a stream's tiny header, so a known size or more data is better.
+                    tally.update(fields.last(), done, bytes(1) ?: bytes(2).takeIf { !sized && done >= TRUSTED_BYTES })
+                } else if (line.startsWith(SiteExtractor.SAVED)) {
+                    val fields = line.removePrefix(SiteExtractor.SAVED).split('|', limit = 2)
+                    if (fields.size == 2) saved[fields[0]] = File(fields[1])
+                }
+            }
+        } finally {
+            monitor?.cancel()
+        }
+        work?.checkExternal()
         if (!result.succeeded) throw EngineException(SiteExtractor.errorOf(result.errors), "yt-dlp failed")
-        val files = plan.formats.map { saved[it]?.takeIf(File::exists) ?: throw EngineException(EngineError.UNKNOWN, "No output") }
-        return Tracks(files.first(), files.getOrNull(1))
+        // Only files produced in this job may be renamed or discarded during remuxing.
+        val root = folder.canonicalFile
+        val files = plan.formats.map { format ->
+            saved[format]?.takeIf { it.isFile && it.canonicalFile.parentFile == root &&
+                !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                ?: throw EngineException(EngineError.UNKNOWN, "No output in the job folder")
+        }
+        Tracks(files.first(), files.getOrNull(1))
     }
 
     private suspend fun finish(tracks: Tracks, quality: Quality, folder: File, progress: (Float) -> Unit): File {

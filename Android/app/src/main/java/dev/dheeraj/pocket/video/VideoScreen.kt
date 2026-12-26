@@ -22,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,7 +34,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.dheeraj.pocket.PocketFile
 import dev.dheeraj.pocket.ui.Header
 import dev.dheeraj.pocket.ui.PocketArt
+import dev.dheeraj.pocket.ui.PlayBadge
+import dev.dheeraj.pocket.ui.artName
 import dev.dheeraj.pocket.ui.openFile
+import dev.dheeraj.pocket.ui.openIcon
+import dev.dheeraj.pocket.ui.openLabel
 
 @Composable
 fun VideoScreen(id: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit, initial: Uri? = null) {
@@ -161,17 +168,26 @@ private fun Centre(content: @Composable ColumnScope.() -> Unit) {
 private fun Finished(done: Saved, edit: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val file = remember(done) { PocketFile(done.uri, done.name, done.mime, System.currentTimeMillis()) }
+    val view = { context.openFile(file) }
     Centre {
-        if (done.poster != null) Image(done.poster.asImageBitmap(), null,
-            Modifier.widthIn(max = 330.dp).heightIn(max = 260.dp).clip(RoundedCornerShape(22.dp)))
-        else PocketArt(if (done.mime.startsWith("audio/")) "audio" else "folder", Modifier.size(140.dp))
+        Box(Modifier.widthIn(max = 330.dp).heightIn(max = 260.dp).clip(RoundedCornerShape(22.dp))
+            .clickable(role = Role.Button, onClick = view).semantics { contentDescription = file.openLabel + " " + file.name },
+            contentAlignment = Alignment.Center) {
+            if (done.poster != null) Image(done.poster.asImageBitmap(), null)
+            else PocketArt(file.artName(), Modifier.size(140.dp))
+            if (done.mime.startsWith("video/")) PlayBadge()
+        }
         Text("Copy saved", style = MaterialTheme.typography.headlineMedium)
         Text(done.name, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(listOf(done.facts, Bytes.format(done.bytes)).filter { it.isNotBlank() }.joinToString("  ·  "),
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton({ context.openFile(file) }, Modifier.heightIn(min = 50.dp)) { Text("Open") }
+            FilledTonalButton(view, Modifier.heightIn(min = 50.dp)) {
+                Icon(file.openIcon, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(file.openLabel)
+            }
             Button({ context.openFile(file, true) }, Modifier.heightIn(min = 50.dp)) {
                 Icon(Icons.Outlined.Share, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.security.NetworkSecurityPolicy
+import dev.dheeraj.pocket.storage.PocketSpace
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,7 @@ class DownloadEngine private constructor(private val context: Context) {
         network = network,
         root = File(context.noBackupFilesDir, "downloads"),
         onEnd = notifier::ended,
+        space = PocketSpace.budget(context),
     )
 
     /** True when yt-dlp is packaged. Without it, only media files, streams and pages with plain media work. */
@@ -113,6 +115,9 @@ class DownloadEngine private constructor(private val context: Context) {
     companion object {
         @Volatile
         private var instance: DownloadEngine? = null
+
+        internal fun isActiveDownload(id: String): Boolean =
+            instance?.downloads?.value?.any { it.id == id && it.state.isActive } == true
 
         /** The one engine of this process. Cheap enough to call from the main thread. */
         fun get(context: Context): DownloadEngine = instance ?: synchronized(this) {

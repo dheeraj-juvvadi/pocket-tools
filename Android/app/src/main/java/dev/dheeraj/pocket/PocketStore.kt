@@ -55,6 +55,8 @@ fun inferMime(name: String): String = when (name.substringAfterLast('.', "").low
     "webp" -> "image/webp"
     "svg" -> "image/svg+xml"
     "pdf" -> "application/pdf"
+    "doc" -> "application/msword"
+    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     "mp4", "m4v" -> "video/mp4"
     "webm" -> "video/webm"
     "m4a", "aac" -> "audio/mp4"

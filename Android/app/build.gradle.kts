@@ -23,8 +23,8 @@ android {
         applicationId = "dev.dheeraj.pocket"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.2.1"
+        versionCode = 7
+        versionName = "1.3.1"
         buildConfigField("String", "UPDATE_ROOT", "\"" + endpoint + "\"")
         buildConfigField("String", "UPDATE_READ", "\"" + access + "\"")
         buildConfigField("String", "UPDATE_KEY", "\"" + verifyKey + "\"")
@@ -83,7 +83,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.exifinterface:exifinterface:1.4.1")
-    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     // Lite shares the Play services model. Full can extract text immediately on a fresh, offline phone.
     "liteImplementation"("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
     "fullImplementation"("com.google.mlkit:text-recognition:16.0.1")

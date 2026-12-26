@@ -20,9 +20,17 @@ The broker grants a one-time invitation, then refreshes access to one mailbox. T
 
 ## Sorting and search
 
-The optional sorter receives a separate, readable request with a small number of masked text fragments, broad labels and random item tokens. Masking is best effort. Disable smart sorting when even a short text hint should stay on the device. The sorter has no need for media, paths or the complete OCR index. It uses rules first. For ambiguous entries it can use Claude Code with a separately authorised subscription under the isolated pocket-sort user. No provider sign-in or API key is shipped in this repository. An absent login, unavailable model or exhausted budget leaves rules and local search available.
+The optional sorter receives a separate, readable request with a small number of masked text fragments, broad labels and random item tokens. Masking is best effort. Disable smart sorting when even a short text hint should stay on the device. This text-classification path uses no media, filesystem paths or complete OCR index. It uses rules first. For ambiguous entries it can use Claude Code with a separately authorised subscription under the isolated pocket-sort user. No provider sign-in or API key is shipped in this repository. An absent login, unavailable model or exhausted budget leaves rules and local search available.
 
-The automatic model budget is four calls per UTC day, including failures, with up to 12 items per batch. Cache entries use a digest and the classification for 90 days. Ordinary searches do not invoke the model. Explicit questions in Sift use the chosen assistant on the Mac independently.
+The text sorter allows four model calls per UTC day, including failures, with up to 12 items per batch. Cache entries use a digest and the classification for 90 days. Ordinary searches do not invoke the model. Explicit questions in Sift use the chosen assistant on the Mac independently.
+
+## Optional media archive, search and Ready
+
+The preview broker stores content-addressed ciphertext on the VM’s existing disk. The preview and document pool has a 10 GB decimal ceiling, a 5 GiB free-space reserve and a separate bounded search index. Uploads require working space. Originals remain on their source device. The owner can provision a temporary staging share with `provision_stage.py` for large encrypted transfers.
+
+The search worker receives filenames, dates, media types and search terms under a separate key. It encrypts records, descriptions and vocabulary at rest. The worker is inside the trust boundary. If the owner enables visual analysis, selected low-resolution previews can be decrypted in memory for a numbered contact sheet. Opus sees pixels and a captioning prompt. The CLI runs without file, shell or connector tools. Identical previews can reuse one description. Ordinary typing stays local. An explicit assisted search can use Sonnet when the index is inconclusive. It reuses cached answers and limits new requests to ten in 24 hours.
+
+The optional Ready reader needs an authorised Claude Code installation and configured read-only connectors. Its 07:00 IST pass and manual requests share a five-call rolling daily budget. It can read enabled message sources and check publicly visible Google Form fields. The worker validates source quotations, links, dates and file requirements before presenting suggestions. It cannot send mail, post messages, submit forms or select arbitrary local documents. Only files chosen for Ready are available to the paired device.
 
 ## Verification
 

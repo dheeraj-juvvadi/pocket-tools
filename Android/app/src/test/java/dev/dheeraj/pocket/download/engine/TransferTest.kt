@@ -2,7 +2,10 @@ package dev.dheeraj.pocket.download.engine
 
 import dev.dheeraj.pocket.download.engine.Quality.Kind
 import dev.dheeraj.pocket.download.engine.TransferProgress.Stage
+import dev.dheeraj.pocket.storage.SpaceBudget
+import dev.dheeraj.pocket.storage.SpaceFull
 import java.io.File
+import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CompletableDeferred
@@ -220,6 +223,45 @@ class TransferTest {
         assertEquals(1f, updates.last { it.stage == Stage.DOWNLOADING }.fraction!!, 0f)
         assertFails(EngineError.REFUSED) { transfer(muxer, FakeYtDlp.error("ERROR: HTTP Error 403: Forbidden")).run(quality(plan), work) {} }
         assertFails(EngineError.NEEDS_FULL_EDITION) { transfer(muxer).run(quality(plan), work) {} }
+    }
+
+    @Test
+    fun unknownLengthIsStoppedBeforeWritingBeyondTheBudget() = runBlocking {
+        server.on("/stream") { FixtureServer.Reply(headers = mapOf("Content-Type" to "video/mp4"),
+            body = Media.noise(250_000), hideLength = true) }
+        val work = folder.newFolder("cache", "job")
+        val space = SpaceBudget(work.parentFile!!, folder.newFolder("data"), emptyList(), folder.newFolder("db"),
+            System.currentTimeMillis(), target = 100_000, indexReserve = 0, buffer = 0)
+        space.open(work).use { lease ->
+            try {
+                withContext(lease) { transfer().run(quality(Plan.File(server.url + "/stream", null)), work) {} }
+                throw AssertionError("The transfer should have run out of temporary space")
+            } catch (_: SpaceFull) {
+                assertTrue(File(work, "file").length() in 1L..100_000L)
+                assertEquals(1, server.hits("/stream"))
+            }
+        }
+    }
+
+    @Test
+    fun siteDownloadsReceiveTheRemainingLimitAndCheckRealOutput() = runBlocking {
+        val work = folder.newFolder("cache", "job")
+        val space = SpaceBudget(work.parentFile!!, folder.newFolder("data"), emptyList(), folder.newFolder("db"),
+            System.currentTimeMillis(), target = 10_000, indexReserve = 0, buffer = 0)
+        val tool = FakeYtDlp { args, _ ->
+            assertEquals("10000", args[args.indexOf("--max-filesize") + 1])
+            File(work, "video.mp4").writeBytes(ByteArray(12_000))
+            YtDlp.Result(true, "", "")
+        }
+        space.open(work).use { lease ->
+            try {
+                val plan = Plan.Site("https://videos.example/1", null, listOf("137"))
+                withContext(lease) { transfer(tool = tool).run(quality(plan), work) {} }
+                throw AssertionError("An oversized file should never reach the shelf")
+            } catch (_: SpaceFull) {
+                assertFalse(File(work, "finished.mp4").exists())
+            }
+        }
     }
 
     @Test

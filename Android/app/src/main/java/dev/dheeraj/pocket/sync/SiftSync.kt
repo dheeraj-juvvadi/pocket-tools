@@ -23,6 +23,7 @@ internal data class SyncState(
     val mac: String? = null,
     val folder: String? = null,
     val allMedia: Boolean = false,
+    val screenshotLimit: Int = 25,
     val access: MediaAccess = MediaAccess.None,
     val media: MediaCounts = MediaCounts(),
     val mediaRevision: Int = 0,
@@ -59,12 +60,17 @@ internal class SiftSync private constructor(private val app: Context) {
     private val link get() = SiftLink.decode(prefs.getString("mac", null))
     private val tree get() = prefs.getString("tree", null)?.let { ScreenshotFolder(app,Uri.parse(it)) }
     private val library = PhoneMedia(app)
+    private val album = AlbumCache(File(app.cacheDir,"sift-packs"),scope,{ link?.relay },::unmetered)
+    val ready = ReadyClient(app,album,{ link?.relay },::unmetered)
+    private val hints by lazy { PhotoHints(app) }
+    private val assisted = AssistedPhotos(app,{ link?.relay },::unmetered)
+    private val screenshotLimit get() = prefs.getInt("screen-limit",25).takeIf { it in listOf(0,10,25,50,100) } ?: 25
     private val usingMedia get() = prefs.getBoolean("allMedia",false)
-    private fun catalog(slot: String) = MediaCatalog(ledger.writableDatabase,slot,link?.pin)
+    private fun catalog(slot: String) = MediaCatalog(ledger.writableDatabase,slot,link?.pin,screenshotLimit)
     private val automatic get() = prefs.getBoolean("auto", true)
     private val mobile get() = prefs.getBoolean("mobile",false)
     private val mutable = MutableStateFlow(SyncState(mac = link?.name, folder = prefs.getString("name",null),
-        automatic = automatic, mobile=mobile, anywhere=link?.relay != null, allMedia=usingMedia,
+        automatic = automatic, mobile=mobile, screenshotLimit=screenshotLimit, anywhere=link?.relay != null, allMedia=usingMedia,
         access=library.access,mediaLink=link?.relay != null || prefs.getBoolean("mediaLink",false),
         viaCloud=prefs.getBoolean("cloud",false), last = prefs.getLong("last", 0)))
     val state = mutable.asStateFlow()
@@ -73,9 +79,17 @@ internal class SiftSync private constructor(private val app: Context) {
         scope.launch {
             gate.withLock {
                 File(app.cacheDir, "sift-download.part").delete()
+                File(app.cacheDir,"photo-edit").listFiles()?.filter { it.isFile &&
+                    System.currentTimeMillis() - it.lastModified()>86_400_000L }?.forEach { it.delete() }
                 if (usingMedia) runCatching { refreshOrigins() }
                 if (link != null) {
-                    runCatching { history() }
+                    runCatching {
+                        val peer=catalog(link?.mediaSlot.orEmpty())
+                        if (peer.counts().bulk) peer.requestAll(false)
+                        peer.trimPreviews()
+                        history()
+                    }
+                    ready.local()
                     schedule()
                 }
             }
@@ -165,9 +179,107 @@ internal class SiftSync private constructor(private val app: Context) {
             if (key == link?.mediaSlot) page else MediaShelf()
         }
 
+    suspend fun galleryTile(id: String): MediaTile? = withContext(Dispatchers.IO) {
+        val key=link?.mediaSlot ?: return@withContext null
+        if (!MediaEntry.key.matches(id)) return@withContext null
+        val tile=catalog(key).tile(id)
+        ensureActive()
+        if (key==link?.mediaSlot) tile else null
+    }
+
+    suspend fun galleryDays(mac: Boolean,video: Boolean?): List<Pair<Long,Int>> = withContext(Dispatchers.IO) {
+        val key = link?.mediaSlot
+        if (mac && key == null || !mac && !usingMedia) return@withContext emptyList()
+        val result = catalog(key.orEmpty()).days(mac,video)
+        ensureActive()
+        if (key==link?.mediaSlot) result else emptyList()
+    }
+
+    suspend fun rankedGallery(mac: Boolean,text: String,video: Boolean?,limit: Int,offset: Int,
+                              assist: Boolean = false): MediaShelf = withContext(Dispatchers.IO) {
+        val key = link?.mediaSlot
+        if (mac && key == null || !mac && !usingMedia) return@withContext MediaShelf()
+        val cloud = if (assist && offset==0 && text.trim().length>=2) assisted.find(text,mac) else PhotoAnswer()
+        ensureActive()
+        if (key!=link?.mediaSlot) return@withContext MediaShelf()
+        val found=catalog(key.orEmpty()).ranked(text,mac,video,limit,offset,hints,cloud)
+        ensureActive()
+        if (key==link?.mediaSlot) found else MediaShelf()
+    }
+
+    /** Private, replaceable input for the editor, created only by an explicit action. */
+    suspend fun usePreview(tile: MediaTile,data: PreviewData): Uri = withContext(Dispatchers.IO) {
+        require(link?.relay?.slot==data.slot && MediaEntry.key.matches(tile.item.id))
+        require(if (data.clip) tile.item.kind=="video" && AlbumRef.motion(data.bytes)
+            else AlbumRef.picture(data.bytes,fullScreen=true))
+        val dir=File(app.cacheDir,"photo-edit").apply { mkdirs() }
+        val target=File.createTempFile("edit-","."+data.ext,dir)
+        try {
+            dev.dheeraj.pocket.storage.PocketSpace.budget(app).open(target).use { work ->
+                work.beforeWrite(data.bytes.size.toLong())
+                target.writeBytes(data.bytes)
+            }
+            ensureActive()
+            if (link?.relay?.slot!=data.slot) throw IOException()
+            dir.listFiles()?.filter { it!=target && it.isFile }?.sortedByDescending { it.lastModified() }
+                ?.drop(23)?.forEach { it.delete() }
+            androidx.core.content.FileProvider.getUriForFile(app,app.packageName+".fileprovider",target)
+        } catch (failure: Throwable) {
+            target.delete()
+            throw failure
+        }
+    }
+
+    fun setScreenshotLimit(limit: Int) {
+        if (limit !in listOf(0,10,25,50,100) || limit==screenshotLimit) return
+        prefs.edit().putInt("screen-limit",limit).apply()
+        mutable.update { it.copy(screenshotLimit=limit,mediaRevision=it.mediaRevision+1) }
+        scope.launch {
+            gate.withLock {
+                link?.let { catalog(it.mediaSlot).trimPreviews() }
+            }
+        }
+    }
+
+    suspend fun savePreview(tile: MediaTile,preview: PreviewData,destination: Uri?): SavedReady {
+        val peer = link?.relay ?: throw IOException()
+        val name=tile.item.name.substringBeforeLast('.').take(60)+"-preview."+preview.ext
+        if (peer.slot!=preview.slot) throw IOException()
+        return saveDownload(app,name,preview.mime,preview.bytes,destination) { link?.relay?.slot==preview.slot }
+    }
+
+    suspend fun preview(tile: MediaTile,highQuality: Boolean=false): PreviewData? = withContext(Dispatchers.IO) {
+        val peer = link?.relay ?: return@withContext null
+        val file = tile.item
+        val clip = file.kind=="video" && file.detail!=null
+        val detail = if (file.detail!=null && (highQuality || clip)) detail(tile) else null
+        val data=detail ?: if (clip) null else thumbnail(tile)
+        if (data==null || peer.slot!=link?.relay?.slot) return@withContext null
+        if (clip) return@withContext PreviewData(data,null,peer.slot)
+        if (!AlbumRef.picture(data,fullScreen=true)) return@withContext null
+        val image=decodePreview(data,2560) ?: return@withContext null
+        PreviewData(data,image,peer.slot,less=file.detail!=null && detail==null)
+    }
+
+    suspend fun detail(tile: MediaTile): ByteArray? = withContext(Dispatchers.IO) {
+        val peer=link?.relay ?: return@withContext null
+        val ref=AlbumRef.parse(tile.item.detail) ?: return@withContext null
+        val bytes=album.read(peer,ref) ?: return@withContext null
+        ensureActive()
+        if (peer.slot!=link?.relay?.slot) return@withContext null
+        val usable=if (tile.item.kind=="video") AlbumRef.motion(bytes) else AlbumRef.picture(bytes,fullScreen=true)
+        bytes.takeIf { usable }
+    }
+
     suspend fun thumbnail(tile: MediaTile): ByteArray? = withContext(Dispatchers.IO) {
         val file = tile.saved ?: tile.local
         if (file != null) return@withContext runCatching { library.thumbnail(file,tile.item.kind=="video") }.getOrNull()
+        val online = link?.relay
+        val ref = AlbumRef.parse(tile.item.album)
+        if (online != null && ref != null) {
+            val preview = album.read(online,ref)
+            if (preview != null && AlbumRef.picture(preview)) return@withContext preview
+        }
         if (tile.item.image != null) return@withContext tile.item.image
         if (tile.preview==0) {
             val slot = link?.mediaSlot ?: return@withContext null
@@ -199,10 +311,10 @@ internal class SiftSync private constructor(private val app: Context) {
         if (!cancel) kickMedia()
     }
     fun saveAllOriginals(enabled: Boolean) = scope.launch {
+        if (enabled) return@launch
         val peer = catalog(link?.mediaSlot ?: return@launch)
-        peer.requestAll(enabled)
+        peer.requestAll(false)
         updateMedia(peer)
-        if (enabled) kickMedia()
     }
     private fun updateMedia(peer: MediaCatalog) {
         val totals = peer.counts()
@@ -283,8 +395,11 @@ internal class SiftSync private constructor(private val app: Context) {
                 mutable.update { it.copy(progress=SyncStep("Connecting to Sift",CopyStats()),problem=null) }
                 try {
                     refreshOrigins()
-                    val list = source.list { owner.ensureActive() }
-                    ledger.retainSources(list.files)
+                    // Full-library sync sends descriptors. A dedicated screenshot folder is
+                    // an explicit export source, restricted to the latest selected count.
+                    val list = if (source.allMedia || screenshotLimit==0) FolderListing(emptyList())
+                    else source.list { owner.ensureActive() }.let { it.copy(files=it.files.take(screenshotLimit)) }
+                    if (!source.allMedia) ledger.retainSources(list.files)
                     val name = if (source.allMedia) when (library.access) {
                         MediaAccess.All -> "All photos & videos"
                         MediaAccess.Selected -> "Selected photos & videos"
@@ -316,6 +431,17 @@ internal class SiftSync private constructor(private val app: Context) {
         } finally { current.compareAndSet(owner,null) }
     }
 
+    // Pairing and publishing the owner's first encrypted file index can cross
+    // in transit. A bounded retry reads just the new grant, without requesting
+    // a second Claude scan or sleeping through the normal minute-long cache.
+    private fun firstReady(relay: RelayLink) = scope.launch {
+        for (wait in listOf(0L,2_000L,5_000L,10_000L,18_000L)) {
+            delay(wait)
+            if (link?.relay?.slot!=relay.slot || !unmetered() || ready.state.value.available) return@launch
+            ready.refresh(pairing=true)
+        }
+    }
+
     private suspend fun exchange(peer: SiftLink, source: ScreenshotFolder, list: FolderListing,
                                  invitation: Invitation?, owner: Job): CopyStats {
         val verify = { owner.ensureActive() }
@@ -334,12 +460,13 @@ internal class SiftSync private constructor(private val app: Context) {
                 val cloud = if (invitation != null) mailbox.pair(invitation,Build.MODEL) else mailbox.open()
                 verify()
                 saveLink(peer,cloud=true)
-                if (invitation != null) schedule()
+                if (invitation == null) scope.launch { ready.refresh() }
+                else { schedule(); firstReady(relay) }
                 val copier = CopyScreenshots(app,source,ledger,peer.pin,verify) { progress ->
                     mutable.update { it.copy(progress=progress) }
                 }
                 val result = copier.exchange(cloud,relay,list)
-                syncMedia(cloud,relay,copier,source,result,verify)
+                syncMedia(cloud,relay,copier,source,result,verify,first=invitation!=null)
                 return result
             }
             val address = findSift(app,peer) ?: throw failure
@@ -352,14 +479,17 @@ internal class SiftSync private constructor(private val app: Context) {
             val connected = wire.authenticate(peer,invitation?.secret,Build.MODEL)
             prefs.edit().putBoolean("mediaLink",wire.supportsMedia).apply()
             saveLink(connected,cloud=false)
-            if (invitation != null) schedule()
+            if (invitation != null) {
+                schedule()
+                connected.relay?.let { firstReady(it) }
+            }
             val version = wire.version
             val mustPull = prefs.getBoolean("incomplete",false) || invitation != null || version == null || prefs.getString("version",null) != version
             val copier = CopyScreenshots(app,source,ledger,peer.pin,verify) { progress ->
                 mutable.update { it.copy(progress=progress) }
             }
             var directMedia=false
-            val result = copier.exchange(wire,list,pull=mustPull) {
+            val result = copier.exchange(wire,list,pull=false) {
                 if (wire.supportsMedia && unmetered() && wire.beginMedia()) {
                     directMedia=true
                     val catalog = catalog(connected.mediaSlot)
@@ -374,6 +504,7 @@ internal class SiftSync private constructor(private val app: Context) {
             // A direct transfer can finish without internet. Check separately
             // for later index pages, with no second upload scan.
             if (relay != null && invitation == null) {
+                scope.launch { ready.refresh() }
                 try {
                     val storage = AzureMailbox(relay,verify).open()
                     val delta = copier.exchange(storage,relay,FolderListing(emptyList()))
@@ -398,7 +529,7 @@ internal class SiftSync private constructor(private val app: Context) {
     }
 
     private suspend fun syncMedia(storage: Storage, relay: RelayLink, copier: CopyScreenshots, source: ScreenshotFolder,
-                                  stats: CopyStats, verify: () -> Unit) {
+                                  stats: CopyStats, verify: () -> Unit, first: Boolean=false) {
         if (!unmetered()) {
             mutable.update { it.copy(mediaWaiting=true) }
             return
@@ -416,12 +547,13 @@ internal class SiftSync private constructor(private val app: Context) {
             if ("disconnect" in files) throw SyncFailure(SyncIssue.Denied)
             val change = flow.exchange(storage,files.keys,room,mayUpload=true)
             updateMedia(peer)
-            val pending = change.active || change.waiting || change.damaged
+            val warmingUp = first && waits<3 && mutable.value.media.mac==0
+            val pending = change.active || change.waiting || change.damaged || warmingUp
             mutable.update { it.copy(mediaWaiting=pending) }
             if (!pending || !unmetered() || ++passes >= 32) return
-            if (!change.active && ++waits >= 3) return
+            if (!change.active && ++waits > 3) return
             if (change.active) waits = 0
-            delay(if (change.active) 180 else 1800)
+            delay(if (change.active) 180L else if (warmingUp) 1600L*waits else 1800L)
             files = storage.list()
             room = 2_147_483_648L - files.values.sumOf { it.toLong() }
         } while (true)
@@ -447,6 +579,7 @@ internal class SiftSync private constructor(private val app: Context) {
                     saveLink(pending,cloud=true)
                 }
                 schedule()
+                pending.relay?.let { firstReady(it) }
                 start()
             } catch (_: Exception) { problem("Make a fresh pairing code in Sift and scan it here.") }
             finally { mutable.update { it.copy(progress=null) } }
@@ -472,6 +605,9 @@ internal class SiftSync private constructor(private val app: Context) {
                 MediaReceiver(app,media).clear()
                 media.clear()
                 prefs.edit().clear().commit()
+                File(app.cacheDir,"photo-edit").deleteRecursively()
+                album.clear()
+                ready.clear()
                 schedule()
                 mutable.value = SyncState()
                 if (old != null) {

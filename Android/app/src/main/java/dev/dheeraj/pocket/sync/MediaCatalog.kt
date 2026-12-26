@@ -10,20 +10,22 @@ import java.util.Base64
 internal data class MediaEntry(
     val id: String, val name: String, val kind: String, val size: Long, val date: Long,
     val seq: Long = 0L, val gone: Boolean = false, val image: ByteArray? = null, val words: String? = null,
-    val fingerprint: String? = null,
+    val fingerprint: String? = null, val album: String? = null, val detail: String? = null,
 ) {
     val extension get() = name.substringAfterLast('.', "").lowercase()
     fun valid() = key.matches(id) && name.toByteArray().size in 1..768 &&
         name.none { it.isISOControl() || it == '/' || it == '\\' } &&
         kindFor(extension) == kind && (size == -1L || size in 1..MAX_SIZE) &&
         date in 0..32_503_680_000_000L && seq > 0 && (image?.size ?: 0) <= 54_000 && (words?.toByteArray()?.size ?: 0) <= 400 &&
+        (album == null || AlbumRef.parse(album)!=null) &&
+        (detail == null || album != null && AlbumRef.parse(detail)!=null) &&
         (fingerprint == null || fingerprint.length == 44 && runCatching {
             val bytes = Base64.getDecoder().decode(fingerprint)
             bytes.size == 32 && Base64.getEncoder().encodeToString(bytes) == fingerprint
         }.getOrDefault(false))
 
     fun json() = JSONObject().put("id",id).put("name",name).put("kind",kind).put("size",size)
-        .put("date",date).put("seq",seq).put("gone",gone).put("words",words).put("fingerprint",fingerprint)
+        .put("date",date).put("seq",seq).put("gone",gone).put("words",words).put("fingerprint",fingerprint).put("album",album).put("detail",detail)
         .also { if (image != null) it.put("image",Base64.getEncoder().encodeToString(image)) }
 
     companion object {
@@ -42,7 +44,8 @@ internal data class MediaEntry(
             raw.getString("kind"),raw.getLong("size"),raw.getLong("date"),raw.getLong("seq"),
             raw.getBoolean("gone"),raw.optString("image").takeIf { it.isNotEmpty() }
                 ?.let { Base64.getDecoder().decode(it) },raw.optString("words").takeIf { it.isNotBlank() },
-                raw.optString("fingerprint").takeIf { it.isNotBlank() }).also { require(it.valid()) }
+                raw.optString("fingerprint").takeIf { it.isNotBlank() },raw.optString("album").takeIf { it.isNotBlank() },
+                raw.optString("detail").takeIf { it.isNotBlank() }).also { require(it.valid()) }
     }
 }
 
@@ -62,7 +65,8 @@ internal data class MediaCounts(val local: Int=0, val mac: Int=0, val pending: I
 
 /** Only provider URIs originating on this phone can be served. Incoming names
  * are display metadata. Remote manifests cannot change the URI of an origin. */
-internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, private val pin: String? = null) {
+internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, private val pin: String? = null,
+                            private val screenLimit: Int = 25) {
     private inline fun transaction(block: () -> Unit) {
         db.beginTransactionNonExclusive()
         try { block(); db.setTransactionSuccessful() } finally { db.endTransaction() }
@@ -149,24 +153,61 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         transaction {
             for (row in items) {
                 val values = arrayOf<Any?>(slot,row.id,row.seq,row.name,row.kind,row.size,row.date,if (row.gone) 1 else 0,
-                    row.image,if (all && !row.gone) 1 else 0)
-                db.execSQL("""INSERT OR IGNORE INTO media_remote(slot,id,seq,name,kind,size,stamp,gone,image,wanted)
-                    VALUES(?,?,?,?,?,?,?,?,?,?)""",values)
-                db.execSQL("""UPDATE media_remote SET seq=?,gone=?,image=coalesce(?,image),preview=0,
+                    row.image,if (all && !row.gone) 1 else 0,if (row.gone) null else row.album,if (row.gone) null else row.detail, if (ScreenshotFolder.isCaptureName(row.name)) 1 else 0)
+                db.execSQL("""INSERT OR IGNORE INTO media_remote(slot,id,seq,name,kind,size,stamp,gone,image,wanted,album,detail,shot)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",values)
+                db.execSQL("""UPDATE media_remote SET seq=?,gone=?,image=coalesce(?,image),preview=0,album=?,detail=?,
                     wanted=CASE WHEN ?=1 OR saved IS NOT NULL THEN 0 ELSE max(wanted,?) END
-                    WHERE slot=? AND id=? AND seq<?""",arrayOf(row.seq,values[7],row.image,values[7],values[9],slot,row.id,row.seq))
+                    WHERE slot=? AND id=? AND seq<?""",arrayOf(row.seq,values[7],row.image,values[10],values[11],values[7],values[9],slot,row.id,row.seq))
                 if (pin != null && row.fingerprint != null && !row.gone) {
                     val existing = db.rawQuery("SELECT uri FROM receipts WHERE pin=? AND hash=? AND direction=1 AND uri IS NOT NULL",
                         arrayOf(pin,row.fingerprint)).use { if (it.moveToFirst()) it.getString(0) else null }
                     if (existing != null) finished(row.id,Uri.parse(existing))
                 }
-                if (!row.words.isNullOrBlank()) {
+                if (row.gone) {
+                    db.execSQL("DELETE FROM media_terms WHERE slot=? AND id=? AND EXISTS(SELECT 1 FROM media_remote WHERE slot=? AND id=? AND gone=1)",arrayOf(slot,row.id,slot,row.id))
+                } else if (!row.words.isNullOrBlank()) {
                     db.execSQL("""INSERT OR REPLACE INTO media_terms(slot,id,words)
                         SELECT slot,id,? FROM media_remote WHERE slot=? AND id=? AND seq=? AND gone=0""",
                         arrayOf<Any>(row.words,slot,row.id,row.seq))
                 }
             }
+            if (items.any { it.image!=null }) trimPreviews()
         }
+    }
+
+    private fun screenFilter(args: MutableList<String>): String {
+        if (screenLimit<=0) return " AND shot=0"
+        args.add(slot)
+        args.add(screenLimit.coerceAtMost(100).toString())
+        return """ AND (shot=0 OR id IN (SELECT id FROM media_remote
+            WHERE slot=? AND shot=1 AND gone=0 ORDER BY stamp DESC,id LIMIT ?))"""
+    }
+
+    /** Only inline thumbnail bytes are replaceable. Never delete a user's saved originals. */
+    fun trimPreviews() {
+        db.execSQL("""UPDATE media_remote SET image=NULL,preview=0 WHERE slot=? AND image IS NOT NULL AND
+            (gone=1 OR (shot=1 AND id NOT IN (SELECT id FROM media_remote WHERE slot=? AND shot=1
+             AND gone=0 ORDER BY stamp DESC,id LIMIT ?)) OR rowid IN (SELECT rowid FROM media_remote
+             WHERE slot=? AND image IS NOT NULL ORDER BY stamp DESC,id LIMIT -1 OFFSET 512))""",
+            arrayOf<Any>(slot,slot,screenLimit.coerceIn(0,100),slot))
+    }
+
+    fun days(mac: Boolean, video: Boolean?): List<Pair<Long,Int>> {
+        val args = mutableListOf<String>()
+        var scope = if (mac) {
+            args += slot
+            "media_remote WHERE slot=? AND (gone=0 OR saved IS NOT NULL)"+screenFilter(args)
+        } else "media_origins WHERE gone=0"
+        if (video!=null) {
+            scope+=" AND kind=?"
+            args+=if (video) "video" else "photo"
+        }
+        return db.rawQuery("SELECT max(stamp),count(*) FROM "+scope+
+            " GROUP BY CASE WHEN stamp>0 THEN date(stamp/1000,'unixepoch','localtime') ELSE '' END ORDER BY 1 DESC",
+            args.toTypedArray()).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getLong(0) to cursor.getInt(1)) }
+            }
     }
 
     fun counts(): MediaCounts {
@@ -182,7 +223,10 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
     fun shelf(mac: Boolean, text: String, video: Boolean?, limit: Int, offset: Int = 0): MediaShelf {
         var query = if (mac) "media_remote WHERE slot=? AND (gone=0 OR saved IS NOT NULL)" else "media_origins WHERE gone=0"
         val args = mutableListOf<String>()
-        if (mac) args.add(slot)
+        if (mac) {
+            args.add(slot)
+            if (text.isBlank()) query+=screenFilter(args)
+        }
         val filter = RecallQuery(text)
         if (filter.after > 0 || filter.before < Long.MAX_VALUE) {
             query += " AND stamp>=? AND stamp<?"
@@ -191,7 +235,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         }
         val kind = video?.let { if (it) "video" else "photo" } ?: filter.kind
         if (kind != null) {
-            if (kind == "screenshot") query += " AND lower(name) LIKE 'screenshot%'"
+            if (kind == "screenshot") query += if (mac) " AND shot=1" else " AND lower(name) LIKE 'screenshot%'"
             else { query += " AND kind=?"; args.add(kind) }
         }
         for (word in filter.words) {
@@ -218,15 +262,32 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
             MediaShelf(count=it.getInt(0),videos=it.getInt(1),bytes=it.getLong(2),saved=counts.saved,
                 pending=counts.pending,bulk=counts.bulk)
         }
-        val fields = if (mac) "NULL,saved,image,wanted,offset,preview" else "uri,NULL,NULL,0,0,0"
+        return stats.copy(items=tileRows(mac,query,args,"stamp DESC,id",limit,offset))
+    }
+
+    fun ranked(text: String, mac: Boolean, video: Boolean?, limit: Int, offset: Int, hints: PhotoHints, cloud: PhotoAnswer): MediaShelf {
+        val filter = RecallQuery(text)
+        val plan = PhotoPlan.build(filter,mac,video,slot,hints,cloud)
+            ?: return shelf(mac,text,video,limit,offset)
+        val total = count("SELECT count(*) FROM "+plan.from,*plan.args.toTypedArray())
+        val rows = if (total==0) emptyList() else tileRows(mac,plan.from,plan.args,"score DESC,stamp DESC,id",limit,offset)
+        return MediaShelf(items=rows,count=total)
+    }
+
+    fun tile(id: String): MediaTile? = tileRows(true,
+        "media_remote WHERE slot=? AND id=? AND (gone=0 OR saved IS NOT NULL)",
+        listOf(slot,id),"id",1,0).firstOrNull()
+
+    private fun tileRows(mac: Boolean,query: String,args: List<String>,order: String,limit: Int,offset: Int): List<MediaTile> {
+        val fields = if (mac) "NULL,saved,image,wanted,offset,preview,album,detail" else "uri,NULL,NULL,0,0,0,NULL,NULL"
         val rows = db.rawQuery("SELECT id,name,kind,size,stamp,seq,gone," + fields + " FROM " + query +
-            " ORDER BY stamp DESC,id LIMIT ? OFFSET ?",(args + listOf(limit.coerceIn(1,500).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()).use {
+            " ORDER BY "+order+" LIMIT ? OFFSET ?",(args + listOf(limit.coerceIn(1,500).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()).use {
             buildList { while (it.moveToNext()) add(MediaTile(
-                it.entry().copy(image=if (it.isNull(9)) null else it.getBlob(9)),
+                it.entry().copy(image=if (it.isNull(9)) null else it.getBlob(9),album=it.getString(13),detail=it.getString(14)),
                 if (it.isNull(7)) null else Uri.parse(it.getString(7)),if (it.isNull(8)) null else Uri.parse(it.getString(8)),
                 it.getInt(10),it.getLong(11),it.getInt(12))) }
         }
-        return stats.copy(items=rows)
+        return rows
     }
 
     private fun bulk() = count("SELECT count(*) FROM media_bulk WHERE slot=?",slot) != 0
@@ -295,12 +356,13 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
             db.execSQL("""CREATE TABLE IF NOT EXISTS media_remote(slot TEXT NOT NULL,id TEXT NOT NULL,seq INTEGER NOT NULL,
                 name TEXT NOT NULL,kind TEXT NOT NULL,size INTEGER NOT NULL,stamp INTEGER NOT NULL,gone INTEGER NOT NULL,
                 image BLOB,preview INTEGER NOT NULL DEFAULT 0,wanted INTEGER NOT NULL DEFAULT 0,offset INTEGER NOT NULL DEFAULT 0,
-                saved TEXT,PRIMARY KEY(slot,id))""")
+                saved TEXT,album TEXT,detail TEXT,shot INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(slot,id))""")
             db.execSQL("CREATE INDEX IF NOT EXISTS media_albums ON media_remote(slot,gone,stamp DESC,id)")
             db.execSQL("CREATE INDEX IF NOT EXISTS media_demand ON media_remote(slot,wanted,stamp DESC)")
             db.execSQL("CREATE INDEX IF NOT EXISTS media_previews ON media_remote(slot,preview)")
             db.execSQL("CREATE TABLE IF NOT EXISTS media_bulk(slot TEXT PRIMARY KEY)")
             db.execSQL("CREATE TABLE IF NOT EXISTS media_terms(slot TEXT NOT NULL,id TEXT NOT NULL,words TEXT NOT NULL,PRIMARY KEY(slot,id))")
+            PhotoPlan.install(db)
         }
     }
 }

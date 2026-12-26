@@ -152,6 +152,14 @@ internal class ScannerModel(application: Application, private val state: SavedSt
         }
     }
 
+    fun capture(jpeg: ByteArray) {
+        if (book.remaining == 0) return
+        run(ScanWork("Adding page"), "Couldn’t add this page. Try taking another photo.") { store ->
+            val page = store.capture(jpeg)
+            if (files === store) apply(book.append(listOf(page)))
+        }
+    }
+
     fun importImages(uris: List<Uri>, source: InputSource) {
         if (uris.isEmpty()) return
         val count = minOf(uris.size, book.remaining)

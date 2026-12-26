@@ -1,13 +1,10 @@
 package dev.dheeraj.pocket.update
 
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import dev.dheeraj.pocket.BuildConfig
 import java.io.File
@@ -20,7 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-internal enum class UpdatePhase { Idle, Checking, Current, Available, Downloading, Verifying, Ready, Permission, Unsupported }
+internal enum class UpdatePhase { Idle, Checking, Current, Available, Downloading, Verifying, Ready, Saved, Unsupported }
 
 internal data class UpdateStatus(
     val phase: UpdatePhase = UpdatePhase.Idle,
@@ -33,8 +30,8 @@ internal data class UpdateStatus(
     val pending get() = latest != null && phase != UpdatePhase.Unsupported
 }
 
-/** Only the small signed index is checked automatically. Downloads and Android's
- * package installer each need an explicit action, including after a permission trip. */
+/** Only the signed index is checked automatically. The user exports an update
+ * to Files. Android handles any subsequent installation independently. */
 internal class UpdateCenter(private val app: Context, private val scope: CoroutineScope) {
     val configured = !BuildConfig.DEBUG && BuildConfig.UPDATE_ROOT.startsWith("https://") &&
         BuildConfig.UPDATE_READ.isNotEmpty() && BuildConfig.UPDATE_KEY.isNotEmpty()
@@ -166,21 +163,10 @@ internal class UpdateCenter(private val app: Context, private val scope: Corouti
         release.verify(file) && matchesInstalled(app,release,file)
     }.getOrDefault(false)
 
-    fun permissionReturned() {
-        if (status.value.phase == UpdatePhase.Permission && app.packageManager.canRequestPackageInstalls())
-            status.update { it.copy(phase=UpdatePhase.Ready,problem=null) }
-    }
-
-    fun install(context: Context) {
+    fun export(destination: Uri,expectedName: String) {
         val release = status.value.latest ?: return
-        if (status.value.phase !in setOf(UpdatePhase.Ready,UpdatePhase.Permission)) return
-        if (!app.packageManager.canRequestPackageInstalls()) {
-            status.update { it.copy(phase=UpdatePhase.Permission,problem=null) }
-            runCatching {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:" + app.packageName)))
-            }.onFailure { status.update { it.copy(problem="Open Android settings and allow updates from Pocket.") } }
-            return
-        }
+        if (status.value.phase !in setOf(UpdatePhase.Ready,UpdatePhase.Saved) ||
+            release.fileName != expectedName || destination.scheme != "content") return
         launch {
             val file = File(folder,release.fileName)
             status.update { it.copy(phase=UpdatePhase.Verifying,problem=null) }
@@ -189,13 +175,32 @@ internal class UpdateCenter(private val app: Context, private val scope: Corouti
                 status.update { it.copy(phase=UpdatePhase.Available,problem="The file changed. Download a verified copy again.") }
                 return@launch
             }
-            withContext(Dispatchers.Main.immediate) {
+            try {
+                val resolver = app.contentResolver
+                val worker = coroutineContext.job
+                val output = resolver.openOutputStream(destination,"wt") ?: throw IOException()
+                output.use { sink ->
+                    file.inputStream().use { input ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            worker.ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            sink.write(buf,0,n)
+                        }
+                    }
+                }
+                val saved = resolver.openInputStream(destination)?.use { input ->
+                    release.verifyStream(input) { worker.ensureActive() }
+                } == true
+                if (!saved) throw IOException()
+                status.update { it.copy(phase=UpdatePhase.Saved) }
+            } catch (cancel: CancellationException) {
                 status.update { it.copy(phase=UpdatePhase.Ready) }
-                runCatching {
-                    val uri = FileProvider.getUriForFile(context,app.packageName + ".fileprovider",file)
-                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                }.onFailure { status.update { it.copy(problem="Android couldn’t open the installer.") } }
+                throw cancel
+            } catch (_: Exception) {
+                status.update { it.copy(phase=UpdatePhase.Ready,
+                    problem="Couldn’t verify the saved copy. Discard it and try saving to Downloads.") }
             }
         }
     }

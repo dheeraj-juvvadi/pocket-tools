@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     TouchFeedback(store.haptics) {
                         LifecycleResumeEffect(store) {
+                            dev.dheeraj.pocket.storage.PocketSpace.maintain(context = this@MainActivity)
                             store.sound.active = true
                             store.sync.permissionsChanged()
                             val visible = store.sync.visible()
@@ -219,7 +220,8 @@ private fun PocketContent(store: PocketStore, incoming: Destination?, consumed: 
                     store.sound.finished(page.tool)
                 }
             }
-            CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalNextAction provides ::useFile) {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalNextAction provides ::useFile,
+                dev.dheeraj.pocket.sync.LocalPhotoTool provides { tool, uri -> if (stack.last().key==page.key) go(tool,uri) }) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     Box(Modifier.widthIn(max = 800.dp).fillMaxSize()) {
                         when (page.tool) {

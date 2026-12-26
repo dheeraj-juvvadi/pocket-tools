@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.Serializable
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -53,7 +54,7 @@ internal data class ExportedScan(val uri: String, val title: String, val bytes: 
 
 internal class ScanFailure(val explanation: String) : Exception(explanation)
 
-internal enum class InputSource { Picker, SystemCamera, DocumentScanner }
+internal enum class InputSource { Picker, SystemCamera }
 
 internal suspend fun <T> Task<T>.awaitScanResult(): T = suspendCancellableCoroutine { continuation ->
     addOnCompleteListener { task ->
@@ -97,6 +98,10 @@ internal class ScanStorage(private val context: Context, private val session: St
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", camera)
     }
 
+    suspend fun capture(jpeg: ByteArray): ScanPage = withContext(Dispatchers.IO) {
+        storePage(detect = true) { jpeg.inputStream() }
+    }
+
     suspend fun import(uri: Uri, source: InputSource): ScanPage = withContext(Dispatchers.IO) {
         when (source) {
             InputSource.Picker -> {
@@ -104,15 +109,22 @@ internal class ScanStorage(private val context: Context, private val session: St
                 require(uri.authority != "${context.packageName}.fileprovider")
             }
             InputSource.SystemCamera -> require(uri == cameraUri())
-            InputSource.DocumentScanner -> require(uri.scheme == "content" || uri.scheme == "file")
         }
+        try {
+            storePage { resolver.openInputStream(uri) ?: throw IOException("Unavailable image") }
+        } finally {
+            if (source == InputSource.SystemCamera) camera.delete()
+        }
+    }
+
+    private suspend fun storePage(detect: Boolean = false, open: () -> InputStream): ScanPage {
         if (!dir.isDirectory && !dir.mkdirs()) throw ScanFailure("Free some space to import these pages.")
         if (dir.listFiles()?.sumOf { it.length() } ?: 0L >= 512L * MIB) {
             throw ScanFailure("This scan has reached 512 MB. Save this PDF and start another.")
         }
         val saved = File(dir, UUID.randomUUID().toString())
         try {
-            (resolver.openInputStream(uri) ?: throw IOException("Unavailable image")).use { input ->
+            open().use { input ->
                 saved.outputStream().buffered().use { out ->
                     val block = ByteArray(64 * 1024)
                     val available = (dir.usableSpace - 16 * MIB).coerceAtLeast(0L)
@@ -133,13 +145,17 @@ internal class ScanStorage(private val context: Context, private val session: St
             }.getOrDefault(1)
             val page = ScanPage(saved.name, orientation)
             // Bounds alone accept damaged files. Verify a small decode before adding a page.
-            render(page, 180).recycle()
-            page
+            val check = render(page, if (detect) 320 else 180)
+            try {
+                // Keep the original available to Reset, even when all four edges are clear.
+                val crop = if (detect) check.findDocument(strict = true) else null
+                return if (crop == null) page else page.copy(crop = crop)
+            } finally {
+                check.recycle()
+            }
         } catch (failure: Throwable) {
             saved.delete()
             throw failure
-        } finally {
-            if (source == InputSource.SystemCamera) camera.delete()
         }
     }
 

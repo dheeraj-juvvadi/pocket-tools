@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Share
@@ -34,8 +35,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -60,12 +63,15 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.dheeraj.pocket.PocketFile
 import dev.dheeraj.pocket.UploadSetup
 import dev.dheeraj.pocket.ui.Header
 import dev.dheeraj.pocket.ui.PocketArt
 import dev.dheeraj.pocket.ui.ToolButton
+import dev.dheeraj.pocket.ui.openFile
 import kotlinx.coroutines.launch
 
 @Composable
@@ -152,13 +158,9 @@ fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
     LaunchedEffect(session.saved) {
         session.saved?.let { saved ->
             savedCallback.value(saved.uri, saved.name)
-            if (snackbar.showSnackbar("Saved ${saved.name}", actionLabel = if (next == null) "Open" else "More tools",
+            if (snackbar.showSnackbar("Saved ${saved.name}", actionLabel = "Open",
                     withDismissAction = true) == SnackbarResult.ActionPerformed) {
-                val use = next
-                if (use != null) use(saved.uri) else try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved.uri, "image/jpeg")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                } catch (_: Exception) { session.notice = "No app can open this photo." }
+                context.openFile(PocketFile(saved.uri, saved.name, "image/jpeg", 0L))
             }
             session.saved = null
         }
@@ -178,7 +180,24 @@ fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
                 if (session.input == null) FitEntry(session, ::choose, ::pickFile)
                 else FitWorkspace(session, ::save)
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)) { data ->
+                val saved = session.saved
+                val use = next
+                if (saved == null || use == null || data.visuals.actionLabel == null) Snackbar(data)
+                else {
+                    val ink = MaterialTheme.colorScheme.inverseOnSurface
+                    Snackbar(modifier = Modifier.padding(12.dp), actionOnNewLine = true, dismissAction = {
+                        IconButton(data::dismiss) { Icon(Icons.Outlined.Close, "Dismiss", tint = ink) }
+                    }, action = {
+                        Row {
+                            TextButton({ data.dismiss(); use(saved.uri) }) { Text("More tools", color = ink) }
+                            TextButton(data::performAction) { Text("Open", color = ink) }
+                        }
+                    }) {
+                        Text(data.visuals.message, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }

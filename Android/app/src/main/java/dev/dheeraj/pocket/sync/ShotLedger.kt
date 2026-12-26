@@ -7,7 +7,7 @@ import android.net.Uri
 import dev.dheeraj.pocket.PocketFile
 
 /** Receipts, not a filesystem mirror. Removing one copy must not remove or recreate the other. */
-internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 5) {
+internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 8) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE stamps(uri TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL, hash TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE receipts(pin TEXT NOT NULL, hash TEXT NOT NULL, direction INTEGER NOT NULL,
@@ -26,6 +26,20 @@ internal class ShotLedger(context: Context, name: String = "sift-receipts.db") :
         if (old < 2) addQueue(db)
         if (old < 3) RecallIndex.create(db)
         if (old < 5) MediaCatalog.create(db)
+        else {
+            if (old < 6) db.execSQL("ALTER TABLE media_remote ADD COLUMN album TEXT")
+            if (old < 7) db.execSQL("ALTER TABLE media_remote ADD COLUMN detail TEXT")
+            if (old < 8) {
+                db.execSQL("ALTER TABLE media_remote ADD COLUMN shot INTEGER NOT NULL DEFAULT 0")
+                val names = ScreenshotFolder.screenNames
+                db.execSQL("UPDATE media_remote SET shot=1 WHERE "+names.joinToString(" OR ") {
+                    "instr(lower(trim(name)),?)=1"
+                }, names.toTypedArray())
+                db.execSQL("DELETE FROM media_bulk")
+                db.execSQL("UPDATE media_remote SET wanted=0 WHERE wanted=1")
+                PhotoPlan.install(db)
+            }
+        }
     }
     fun clearIndex(pin: String) {
         writableDatabase.delete("capture_index","pin=?",arrayOf(pin))
@@ -117,6 +131,19 @@ internal class ShotLedger(context: Context, name: String = "sift-receipts.db") :
             uri?.toString(), if (uri != null) shot.name else null, shot.mime))
         unqueue(pin,shot.hash)
     }
+
+    /** Positive receipts are the only starting point for a review. A saved original wins
+     * over an old receipt, even if it belongs to a different catalogue or pairing. */
+    fun legacyCopies(pin: String): List<dev.dheeraj.pocket.storage.CopyReceipt> =
+        readableDatabase.rawQuery("""SELECT uri,name,mime,hash,copied FROM receipts
+            WHERE pin=? AND direction=1 AND copied>0 AND uri IS NOT NULL AND name IS NOT NULL
+            AND mime IS NOT NULL AND replace(uri,'/external_primary/','/external/') NOT IN (
+                SELECT replace(saved,'/external_primary/','/external/') FROM media_remote WHERE saved IS NOT NULL
+            )
+            ORDER BY copied DESC,hash""", arrayOf(pin)).use { rows -> buildList {
+            while (rows.moveToNext()) add(dev.dheeraj.pocket.storage.CopyReceipt(
+                rows.getString(0), rows.getString(1), rows.getString(2), rows.getString(3), rows.getLong(4)))
+        } }
 
     fun recent(pin: String, limit: Int = 80): List<PocketFile> =
         readableDatabase.rawQuery("SELECT uri,name,mime,copied FROM receipts WHERE pin=? AND direction=1 AND uri IS NOT NULL ORDER BY copied DESC LIMIT ?",

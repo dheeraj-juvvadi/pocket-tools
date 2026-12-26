@@ -1,22 +1,15 @@
 package dev.dheeraj.pocket.ui
 
-import android.content.ClipData
-import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import android.text.format.DateUtils
 import android.util.LruCache
-import android.util.Size
-import android.widget.Toast
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.dheeraj.pocket.*
@@ -35,8 +29,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
-internal val thumbnailCache = object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
+private val thumbnailCache = object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+}
+private val thumbnailWorkers = Dispatchers.IO.limitedParallelism(2)
+
+@Composable
+internal fun rememberFileThumbnail(file: PocketFile, edge: Int): Bitmap? {
+    val context = LocalContext.current
+    val cacheKey = remember(file, edge) { file.uri.toString() + ":" + file.created + ":" + edge }
+    // A selected poster can change in place. Never carry the last bitmap over to the next URI.
+    return key(cacheKey) {
+        val image by produceState(thumbnailCache.get(cacheKey)) {
+            if (value != null) return@produceState
+            value = withContext(thumbnailWorkers) {
+                try {
+                    context.viewerThumbnail(file, edge)?.also { bitmap ->
+                        if (bitmap.allocationByteCount <= 1_500_000) thumbnailCache.put(cacheKey, bitmap)
+                    }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { null }
+                catch (_: OutOfMemoryError) { null }
+            }
+        }
+        image
+    }
 }
 
 @Composable
@@ -51,30 +68,22 @@ internal fun relativeTime(time: Long): String {
 @Composable
 internal fun FileRow(file: PocketFile, onOpen: () -> Unit, onMenu: (() -> Unit)? = null) {
     val c = MaterialTheme.colorScheme
-    val context = LocalContext.current
     val icon = when (file.type) {
         "Photos" -> Icons.Outlined.Image
         "Audio" -> Icons.Outlined.GraphicEq
         "Videos" -> Icons.Outlined.Movie
         else -> Icons.Outlined.Description
     }
-    val key = remember(file) { file.uri.toString() + file.created }
-    val preview by produceState(thumbnailCache.get(key), key) {
-        if (value != null || Build.VERSION.SDK_INT < 29 || file.type == "Audio") return@produceState
-        value = withContext(Dispatchers.IO) {
-            try {
-                context.contentResolver.loadThumbnail(file.uri, Size(132, 132), null).also { thumbnailCache.put(key, it) }
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { null }
-        }
-    }
+    val preview = rememberFileThumbnail(file, 132)
     Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(RoundedCornerShape(10.dp))
-        .clickable(onClick = onOpen), verticalAlignment = Alignment.CenterVertically) {
+        .clickable(role = Role.Button, onClickLabel = file.openLabel, onClick = onOpen), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(c.surfaceContainer),
             contentAlignment = Alignment.Center) {
-            val bitmap = preview
-            if (bitmap == null) Icon(icon, null, Modifier.size(22.dp), tint = c.onSurfaceVariant)
-            else Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (preview == null) Icon(icon, null, Modifier.size(22.dp), tint = c.onSurfaceVariant)
+            else {
+                Image(preview.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                if (file.type == "Videos") PlayBadge(small = true)
+            }
         }
         Column(Modifier.padding(horizontal = 13.dp).weight(1f)) {
             Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -96,7 +105,10 @@ internal fun FileRow(file: PocketFile, onOpen: () -> Unit, onMenu: (() -> Unit)?
 fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRecord>,
             onBack: () -> Unit, open: (String, Uri?) -> Unit) {
     var filter by rememberSaveable { mutableStateOf("All") }
-    val all = remember(records, store.files, store.siftFiles) { (store.files + store.siftFiles + records.savedFiles()).sortedByDescending { it.created }.distinctBy { it.uri } }
+    val all = remember(records, store.files, store.siftFiles) {
+        (store.files + store.siftFiles + records.savedFiles()).sortedByDescending { it.created }
+            .distinctBy { it.uri }.map(PocketFile::withViewerMime)
+    }
     val sync by store.sync.state.collectAsState()
     val active = records.filter { it.state.isActive }
     val categories = listOf("All") + listOf("Videos", "Photos", "Documents", "Audio").filter { kind -> all.any { it.type == kind } }
@@ -136,7 +148,7 @@ fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRe
                 }
             }
             items(visible, key = { it.uri.toString() }) { file ->
-                FileRow(file, { open("desk",file.uri) }, { selected = file })
+                FileRow(file, { context.openFile(file, photos = visible) }, { selected = file })
             }
         }
     }
@@ -146,7 +158,7 @@ fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRe
                 Text(file.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(16.dp))
                 ActionLine("Use with another tool", Icons.Outlined.AutoAwesomeMotion) { selected = null; open("desk", file.uri) }
-                ActionLine("Open", Icons.AutoMirrored.Outlined.OpenInNew) { selected = null; context.openFile(file) }
+                ActionLine(file.openLabel, file.openIcon) { selected = null; context.openFile(file, photos = visible) }
                 ActionLine("Share", Icons.Outlined.Share) { selected = null; context.openFile(file, true) }
                 if (file.type == "Photos" && file.mime != "image/svg+xml") {
                     ActionLine("Edit a copy", Icons.Outlined.Tune) { selected = null; open("photo",file.uri) }
@@ -165,20 +177,5 @@ fun Library(store: PocketStore, engine: DownloadEngine, records: List<DownloadRe
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-}
-
-fun Context.openFile(file: PocketFile, share: Boolean = false) {
-    try {
-        val mime = runCatching { contentResolver.getType(file.uri) }.getOrNull() ?: file.mime
-        val intent = if (share) Intent(Intent.ACTION_SEND).setType(mime)
-            .putExtra(Intent.EXTRA_STREAM, file.uri) else Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, mime)
-        intent.clipData = ClipData.newRawUri(file.name, file.uri)
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(if (share) Intent.createChooser(intent, "Share " + file.name) else intent)
-    } catch (_: android.content.ActivityNotFoundException) {
-        Toast.makeText(this, "No app can open this file on this device.", Toast.LENGTH_SHORT).show()
-    } catch (_: Exception) {
-        Toast.makeText(this, "This file may have moved. Open it from Files.", Toast.LENGTH_SHORT).show()
     }
 }

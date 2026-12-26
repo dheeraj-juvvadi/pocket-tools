@@ -1,5 +1,6 @@
 package dev.dheeraj.pocket.download.engine
 
+import dev.dheeraj.pocket.storage.SpaceBudget
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -75,19 +76,23 @@ internal class FileFetcher(private val http: Http, private val pause: suspend (L
                 file.delete()
                 throw EngineException(EngineError.CONNECTION, "The file changed on the server")
             }
+            val work = currentCoroutineContext()[SpaceBudget.Work]
             var done = if (resumed) have else 0
+            val previous = target.length()
             onDisk(target.parentFile) { file.writeText("${total ?: ""}\n${validator(reply).orEmpty()}") }
             onDisk(target.parentFile) { RandomAccessFile(target, "rw") }.use { out ->
                 onDisk(target.parentFile) {
                     out.setLength(done)
                     out.seek(done)
                 }
+                work?.released(previous - done)
                 onBytes(done, total)
                 val buffer = ByteArray(BUFFER)
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val count = reply.body.read(buffer)
                     if (count < 0) break
+                    work?.beforeWrite(count.toLong())
                     onDisk(target.parentFile) { out.write(buffer, 0, count) }
                     done += count
                     onBytes(done, total)
@@ -119,6 +124,7 @@ internal class PieceFetcher(
     private val parallel: Int = 3,
 ) {
     suspend fun fetch(pieces: List<Piece>, referer: String?, target: File, onBytes: (done: Long, total: Long?) -> Unit) = coroutineScope {
+        val work = currentCoroutineContext()[SpaceBudget.Work]
         val ledger = File(target.path + ".meta")
         var next = resume(ledger, target, pieces.size)
         val seconds = pieces.sumOf { it.seconds }
@@ -147,10 +153,11 @@ internal class PieceFetcher(
                     part.inputStream().use { input ->
                         val tag = idTagLength(input.readNBytesCompat(10))
                         input.channel.position(tag)
+                        work?.beforeWrite(size - tag)
                         input.copyTo(out, BUFFER)
                     }
                     out.flush()
-                    part.delete()
+                    if (part.delete()) work?.released(size)
                     ledger.writeText("${pieces.size} ${next + 1} ${target.length()}")
                 }
                 flying.addAndGet(-size)
@@ -165,6 +172,7 @@ internal class PieceFetcher(
     }
 
     private suspend fun download(piece: Piece, referer: String?, into: File, flying: AtomicLong, report: () -> Unit) {
+        val work = currentCoroutineContext()[SpaceBudget.Work]
         val length = piece.length
         val offset = piece.offset ?: 0
         val headers = if (length != null) mapOf("Range" to "bytes=$offset-${offset + length - 1}") else emptyMap()
@@ -177,7 +185,9 @@ internal class PieceFetcher(
                     // A server that ignores ranges sends the whole file, so skip to the part that was asked for.
                     var skip = if (length != null && reply.status != 206) offset else 0
                     val expected = length ?: reply.length
+                    val previous = into.length()
                     onDisk(into.parentFile) { into.outputStream() }.use { out ->
+                        work?.released(previous)
                         val buffer = ByteArray(BUFFER)
                         while (expected == null || got < expected) {
                             currentCoroutineContext().ensureActive()
@@ -188,6 +198,7 @@ internal class PieceFetcher(
                                 skip -= count
                                 continue
                             }
+                            work?.beforeWrite(count.toLong())
                             onDisk(into.parentFile) { out.write(buffer, 0, count) }
                             got += count
                             flying.addAndGet(count.toLong())

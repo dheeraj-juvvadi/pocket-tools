@@ -17,6 +17,14 @@ def check_apk(edition: str, build: str, extractor: bytes) -> None:
             raise SystemExit(f"Missing R8 mapping for {edition} release")
 
     with ZipFile(apks[0]) as apk:
+        manifest = apk.read("AndroidManifest.xml")
+        # AAPT can store its string pool as UTF-8 or UTF-16. Check the merged
+        # manifest in the APK to catch accidental permissions from dependencies.
+        for permission in ("REQUEST_INSTALL_PACKAGES", "BIND_NOTIFICATION_LISTENER_SERVICE",
+                           "BIND_ACCESSIBILITY_SERVICE", "READ_SMS", "RECEIVE_SMS"):
+            if any(("android.permission." + permission).encode(codec) in manifest
+                   for codec in ("utf-8", "utf-16-le")):
+                raise SystemExit(f"Unexpected permission in {edition} {build}: {permission}")
         libs = [
             name for name in apk.namelist()
             if name.startswith("lib/") and name.endswith(".so")

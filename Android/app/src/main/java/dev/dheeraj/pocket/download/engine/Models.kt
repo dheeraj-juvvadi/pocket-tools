@@ -144,7 +144,7 @@ enum class EngineError(val message: String) {
     NO_MEDIA("No video or audio was found on this page."),
     NEEDS_FULL_EDITION("No video was found here. The full version of Pocket supports more sites."),
     UNSUPPORTED("This kind of stream isn't supported."),
-    NO_SPACE("There isn't enough free space on this phone."),
+    NO_SPACE("Not enough phone space or Pocket’s 3 GB temporary limit was reached. Try a smaller download."),
     STORAGE_PERMISSION("Allow storage access to save files."),
     STORAGE("The file couldn't be saved to Downloads."),
     COMBINE_FAILED("This phone couldn't join the video and sound. Try another quality."),

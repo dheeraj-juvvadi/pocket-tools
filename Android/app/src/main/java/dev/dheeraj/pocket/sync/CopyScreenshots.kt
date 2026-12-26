@@ -25,7 +25,7 @@ internal class CopyScreenshots(
     var remainingBytes: Long = 0
         private set
 
-    fun exchange(wire: SiftWire, listing: FolderListing, pull: Boolean = true, media: () -> Unit = {}): CopyStats {
+    fun exchange(wire: SiftWire, listing: FolderListing, pull: Boolean = false, media: () -> Unit = {}): CopyStats {
         stats = CopyStats(skipped = listing.oversized)
         scan(listing) { offers ->
             val known = ledger.known(pin, offers.keys)
@@ -114,40 +114,18 @@ internal class CopyScreenshots(
         }
         for (hash in ledger.pending(pin)) {
             val id = cipher.id(hash)
-            if ("p/" + id !in files && "ap/" + id !in files) ledger.unqueue(pin,hash)
-        }
-        // Drain first. This makes progress even with a full mailbox.
-        for (name in files.keys.filter { it.startsWith("m/") }) {
-            check()
-            val temp = File(context.cacheDir,"sift-download.part")
-            val size = files.getValue(name)
-            if (context.cacheDir.usableSpace < size * 2L + 16L * 1024 * 1024) throw SyncFailure(SyncIssue.Write)
-            try {
-                step(SyncStep("Saving from Sift",stats))
-                val shot = try {
-                    cloud.read(name,MAX_PACKET) { body,length ->
-                        temp.outputStream().use { cipher.receive(body,name,length,it,check) }
-                    }
-                } catch (_: java.security.GeneralSecurityException) { null }
-                catch (_: IllegalArgumentException) { null }
-                catch (_: org.json.JSONException) { null }
-                if (shot == null) {
-                    cloud.remove(name)
-                    stats = stats.copy(skipped=stats.skipped + 1)
-                    continue
+            val pending = "p/" + id
+            if ("ap/" + id !in files && (pending !in files || folder.allMedia)) {
+                if (pending in files) {
+                    cloud.remove(pending)
+                    used -= files.getValue(pending)
+                    items--
                 }
-                if (shot.hash !in ledger.known(pin,listOf(shot.hash))) {
-                    val existing = store { folder.existing(shot,check) }
-                    val uri = existing ?: store { folder.publish(shot,temp,check) } ?: throw SyncFailure(SyncIssue.Write)
-                    ledger.note(pin,shot,1,uri)
-                    stats = stats.copy(received=stats.received+1)
-                }
-                val receipt = "a" + name
-                cloud.put(receipt,cipher.receipt(shot.hash,receipt))
-                cloud.remove(name)
-                used -= size
-            } finally { temp.delete() }
+                ledger.unqueue(pin,hash)
+            }
         }
+        // An older Mac can leave legacy screenshot bodies in m/. Never read or
+        // publish these to MediaStore, or falsely acknowledge an unsaved original.
         for (name in files.keys.filter { it.startsWith("i/") }) {
             check()
             step(SyncStep("Updating phone search",stats))

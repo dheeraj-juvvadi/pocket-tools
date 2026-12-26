@@ -30,7 +30,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Enter through the real screen. A generated page replaces only the external camera activity. */
+/** Enter through the real screen. A generated page also tests the system-camera fallback. */
 @RunWith(AndroidJUnit4::class)
 class ScannerUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -74,8 +74,9 @@ class ScannerUiTest {
 
     @Test fun captureArtSupportsTapAndUpwardSwipeWithoutOpeningForADownwardDrag() {
         var requests = 0
+        var automatic = 0
         var files = 0
-        val sources = CaptureActions({ requests++ }, {}, {}, { files++ })
+        val sources = CaptureActions({ automatic++ }, { requests++ }, {}, { files++ })
         compose.setContent {
             PocketTheme(dark = false) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -91,12 +92,14 @@ class ScannerUiTest {
         objectNode.performTouchInput {
             swipe(center + Offset(0f, height * .34f), center - Offset(0f, height * .34f), durationMillis = 260)
         }
-        compose.runOnIdle { assertEquals(1, requests) }
+        compose.runOnIdle { assertEquals(1, automatic) }
         objectNode.performClick()
+        compose.onNodeWithText("Camera").performClick()
         compose.onNodeWithText("Auto scan").performClick()
         compose.onNodeWithText("Files").performClick()
         compose.runOnIdle {
-            assertEquals(3, requests)
+            assertEquals(1, requests)
+            assertEquals(3, automatic)
             assertEquals(1, files)
         }
     }

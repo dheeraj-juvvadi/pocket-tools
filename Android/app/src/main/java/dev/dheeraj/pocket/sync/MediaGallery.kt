@@ -1,311 +1,469 @@
 package dev.dheeraj.pocket.sync
 
-import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.dheeraj.pocket.download.ui.formatBytes
+import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.dheeraj.pocket.ui.*
-import java.text.NumberFormat
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
-private fun number(n: Int) = NumberFormat.getIntegerInstance().format(n)
-private fun date(value: Long, month: Boolean = false) =
-    if (value <= 0) "Undated" else Instant.ofEpochMilli(value).atZone(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern(if (month) "MMMM yyyy" else "d MMM yyyy  ·  h:mm a",Locale.getDefault()))
-
-private val thumbnails = Dispatchers.IO.limitedParallelism(3)
+// The collection strip always owns one slot, even when it has zero height.
+private const val LEADING = 1
+private val kinds = listOf("All", "Photos", "Videos")
 
 @Composable
-private fun MediaPicture(tile: MediaTile, sync: SiftSync, modifier: Modifier, fit: Boolean = false) {
-    val c = MaterialTheme.colorScheme
-    val entry = tile.item
-    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,entry.id,entry.image != null,tile.saved) {
-        value = null
-        if (tile.local == null && tile.saved == null && entry.image == null) delay(160)
-        value = withContext(thumbnails) {
-            val data = sync.thumbnail(tile) ?: return@withContext null
-            BitmapFactory.decodeByteArray(data,0,data.size)?.asImageBitmap()
-        }
-    }
-    val opacity by animateFloatAsState(if (picture == null) 0f else 1f,tween(155),label="Reveal preview")
-    Box(modifier.background(c.surfaceContainer),contentAlignment=Alignment.Center) {
-        if (picture == null) {
-            Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(6.dp)) {
-                Icon(if (entry.kind=="video") Icons.Outlined.Movie else Icons.Outlined.Image,null,
-                    Modifier.size(22.dp),tint=c.onSurfaceVariant)
-                Spacer(Modifier.height(5.dp))
-                Text(entry.name,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis,color=c.onSurfaceVariant)
-            }
-        }
-        picture?.let {
-            Image(it,null,Modifier.fillMaxSize().graphicsLayer { alpha=opacity },
-                contentScale=if (fit) ContentScale.Fit else ContentScale.Crop)
-        }
-    }
-}
-
-@Composable
-private fun RowScope.GallerySource(mac: Boolean, selected: Boolean, count: Int, choose: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    val t = MaterialTheme.typography
-    val feedback = LocalHapticFeedback.current
-    val title = if (mac) "Mac" else "This phone"
-    val ink = if (selected) c.onSurface else c.onSurfaceVariant
-    val fraction by animateFloatAsState(if (selected) 1f else 0f,tween(180),label="Source indicator")
-    Column(Modifier.weight(1f).semantics { this.selected=selected }.clickable(role=Role.Tab) {
-        if (!selected) feedback.performHapticFeedback(HapticFeedbackType.SegmentTick)
-        choose()
-    },horizontalAlignment=Alignment.CenterHorizontally) {
-        Row(Modifier.heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            Icon(if (mac) Icons.Outlined.LaptopMac else Icons.Outlined.PhoneAndroid,null,Modifier.size(19.dp),tint=ink)
-            Text(title,style=t.titleSmall,color=ink)
-            if (count > 0) Text(number(count),style=t.labelSmall,color=c.onSurfaceVariant)
-        }
-        Box(Modifier.height(2.dp).fillMaxWidth().background(c.outlineVariant),contentAlignment=Alignment.Center) {
-            Box(Modifier.fillMaxWidth().height(2.dp).graphicsLayer { scaleX=fraction }.background(c.primary))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit, open: (Uri) -> Unit) {
+internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit, embedded: Boolean = false, open: (Uri) -> Unit) {
     val state by sync.state.collectAsStateWithLifecycle()
+    val ready by sync.ready.state.collectAsStateWithLifecycle()
     var mac by rememberSaveable { mutableStateOf(state.mediaLink) }
     var text by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf("All") }
-    var more by remember { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf<MediaShelf?>(null) }
-    var selected by remember { mutableStateOf<MediaTile?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var shelf by remember { mutableStateOf(MediaShelf()) }
-    var first by remember { mutableIntStateOf(0) }
-    val grid = rememberLazyGridState()
-    val page by remember { derivedStateOf { grid.firstVisibleItemIndex / 48 } }
-    val month by remember { derivedStateOf {
-        shelf.items.getOrNull(grid.firstVisibleItemIndex-first)?.item?.let { date(it.date,true) }.orEmpty()
-    } }
+    var order by rememberSaveable { mutableStateOf(PhotoOrder.Newest) }
+    var density by rememberSaveable { mutableIntStateOf(3) }
+    val session = viewModel { PhotoSession() }
+    rememberSaveable { session.clear(); true }
+    var story by session::story
+    var answer by session::answer
+    var viewer by session::viewer
+    var asking by remember { mutableStateOf<Job?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val library = rememberLazyListState()
+    val results = rememberLazyListState()
+    val list = if (text.isNotBlank() || story != null) results else library
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
     val touch = LocalHapticFeedback.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val active = if (mac) state.mediaLink else state.allMedia && state.access != MediaAccess.None
-    LaunchedEffect(mac,kind,text) { grid.scrollToItem(0) }
-    LaunchedEffect(mac,kind,text,active,page,state.mediaRevision) {
-        if (!active) { shelf=MediaShelf(); loading=false; return@LaunchedEffect }
-        if (text.isNotBlank()) delay(125)
-        val position = maxOf(0,(page-1)*48)
-        val video = when (kind) { "Videos" -> true; "Photos" -> false; else -> null }
-        try {
-            val items = sync.gallery(mac,text,video,144,position)
-            shelf = items
-            first = position
-            selected?.let { previous ->
-                val fresh = items.items.firstOrNull { it.item.id == previous.item.id }
-                if (fresh != null) {
-                    if (previous.saved == null && fresh.saved != null) touch.performHapticFeedback(HapticFeedbackType.Confirm)
-                    selected = fresh
+    val video = when (kind) { "Videos" -> true; "Photos" -> false; else -> null }
+    val source = if (mac) state.mac else null
+    val cache = remember(mac, source, active, state.access, state.screenshotLimit) { GalleryThumbnails() }
+    var stories by remember(cache) { mutableStateOf<List<PhotoStory>>(emptyList()) }
+
+    // Only a single bounded slice is retained, even on a six-figure library.
+    val picks = answer ?: story?.tiles
+    val fixed = remember(picks, kind, order) {
+        picks?.filter { video == null || (it.item.kind == "video") == video }?.arranged(order)
+    }
+    val query = text.trim()
+    var window by remember(cache, query, video, order) {
+        mutableStateOf(viewer?.takeIf { it.library && fixed == null }?.window() ?: PhotoWindow())
+    }
+    var loadedRevision by remember(cache, query, video, order) { mutableIntStateOf(-1) }
+    var loadedDays by remember(cache, video) { mutableStateOf(false) }
+    var returnIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var loading by remember(cache, query, video, order) { mutableStateOf(true) }
+    var days by remember(cache, video) { mutableStateOf<List<Pair<Long, Int>>>(emptyList()) }
+    val count = fixed?.size ?: window.shelf.count
+    fun tileAt(index: Int) = if (fixed != null) fixed.getOrNull(index) else window.at(index)
+
+    fun leave() {
+        asking?.cancel()
+        asking = null
+        answer = null
+        story = null
+        note = null
+    }
+    fun search(value: String) {
+        if (order == PhotoOrder.Best && (answer != null || value.isBlank())) order = PhotoOrder.Newest
+        leave()
+        if (value.isNotBlank()) results.requestScrollToItem(0)
+        text = value
+    }
+    fun ask() {
+        if (query.length < 2 || asking != null) return
+        focus.clearFocus()
+        note = null
+        val device = mac
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val found = sync.rankedGallery(device, query, video, PHOTO_MATCHES, 0, assist = true).items
+                ensureActive()
+                if (found.isEmpty()) note = "No closer matches. Try another detail."
+                else {
+                    results.requestScrollToItem(0)
+                    order = PhotoOrder.Best
+                    answer = found
+                    touch.performHapticFeedback(HapticFeedbackType.Confirm)
                 }
-            }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { sync.problem("Couldn’t read the library. Sync again to retry.") }
-        finally { loading = false }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { note = "Claude is unavailable. Local matches are still here." }
+            finally { if (asking == coroutineContext.job) asking = null }
+        }
+        asking = job
+        job.start()
+    }
+    BackHandler(viewer == null && (text.isNotEmpty() || story != null)) {
+        if (answer != null || asking != null) { leave(); order = PhotoOrder.Newest } else search("")
+    }
+    LaunchedEffect(active, source) {
+        if (!active) { viewer = null; leave() }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Header("Library",back) {
-            if (state.busy) CircularProgressIndicator(Modifier.padding(end=12.dp).size(19.dp),strokeWidth=2.dp)
-            else if (state.mac != null) IconButton({ sync.start() }) { Icon(Icons.Outlined.Sync,"Sync now") }
-            Box {
-                IconButton({ more=true }) { Icon(Icons.Outlined.MoreHoriz,"Library options") }
-                DropdownMenu(expanded=more,onDismissRequest={ more=false }) {
-                    DropdownMenuItem(text={ Text("Sync settings") },leadingIcon={ Icon(Icons.Outlined.Settings,null) },
-                        onClick={ more=false; connect() })
-                    if (state.mediaLink && state.media.mac > 0) DropdownMenuItem(
-                        text={ Text(if (state.media.bulk) "Stop saving all" else "Save all from Mac…") },
-                        leadingIcon={ Icon(Icons.Outlined.Download,null) },onClick={
-                            more=false
-                            if (state.media.bulk) sync.saveAllOriginals(false)
-                            else scope.launch { dialog=sync.gallery(true,"",null,1) }
-                        })
+    val online = rememberPreviewNetwork(state.mobile)
+    CompositionLocalProvider(LocalGalleryThumbnails provides cache, LocalGalleryOnline provides online) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wide = maxWidth >= 560.dp
+            val columns = density + if (wide) 2 else 0
+            val sections = remember(days, fixed, query, order, window.takeIf { query.isNotEmpty() }) {
+                when {
+                    order == PhotoOrder.Best -> emptyList()
+                    fixed != null -> photoDays(fixed)
+                    query.isNotEmpty() -> photoDays(window.shelf.items)
+                    order == PhotoOrder.Oldest -> days.asReversed()
+                    else -> days
                 }
             }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal=20.dp)) {
-            GallerySource(false,!mac,state.media.local) { mac=false; focus.clearFocus() }
-            GallerySource(true,mac,state.media.mac) { mac=true; focus.clearFocus() }
-        }
-        if (active) {
-            BasicTextField(text,{ text=it.take(150) },Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(top=16.dp)
-                .semantics { contentDescription="Search library" },singleLine=true,textStyle=t.bodyLarge.copy(color=c.onSurface),
-                cursorBrush=SolidColor(c.primary),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
-                keyboardActions=KeyboardActions(onSearch={ focus.clearFocus() }),decorationBox={ input ->
-                    Row(Modifier.heightIn(min=52.dp).fillMaxWidth().background(c.surfaceContainer,RoundedCornerShape(16.dp))
-                        .padding(start=15.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Search,null,Modifier.size(20.dp),tint=c.onSurfaceVariant)
-                        Box(Modifier.weight(1f).padding(horizontal=10.dp)) {
-                            if (text.isEmpty()) Text(if (mac) "Name, date, scene or colour" else "Filename, date or “last week”",style=t.bodyMedium,color=c.onSurfaceVariant)
-                            input()
-                        }
-                        if (text.isNotEmpty()) IconButton({ text="" }) { Icon(Icons.Outlined.Close,"Clear search",Modifier.size(18.dp)) }
+            val timeline = remember(columns, count, sections, density) {
+                PhotoTimeline(columns, count, sections, months = density >= 5, varied = density == 3)
+            }
+            val page by remember(list, timeline) {
+                derivedStateOf { timeline.start(list.firstVisibleItemIndex - LEADING) / PHOTO_PAGE }
+            }
+            val browsing = viewer == null
+            val deviceCount = if (mac) state.media.mac else state.media.local
+            LaunchedEffect(cache, video, deviceCount) {
+                if (!active) return@LaunchedEffect
+                try {
+                    val result = sync.galleryDays(mac, video)
+                    snapshotFlow { library.isScrollInProgress }.first { !it }
+                    days = result
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { days = emptyList() }
+                loadedDays = true
+            }
+            // Rotation can rebuild the grid while its dialog is open. Wait for
+            // the real date sections before restoring a position in the new layout.
+            LaunchedEffect(returnIndex, timeline, loadedDays, browsing) {
+                if (!browsing || returnIndex < 0 || count == 0) return@LaunchedEffect
+                if (query.isEmpty() && fixed == null && !loadedDays) return@LaunchedEffect
+                val row = LEADING + timeline.rowOf(returnIndex)
+                val layout = list.layoutInfo
+                val visible = layout.visibleItemsInfo.firstOrNull { it.index == row }
+                if (visible == null || visible.offset < 0 || visible.offset + visible.size > layout.viewportEndOffset) {
+                    val inset = (layout.viewportEndOffset / 4).coerceAtLeast(0)
+                    list.requestScrollToItem(row, -inset)
+                }
+                returnIndex = -1
+            }
+            val first = maxOf(0, (page - 1) * PHOTO_PAGE)
+            LaunchedEffect(cache, video, query, order, first, state.mediaRevision, fixed != null, browsing) {
+                if (!active || !browsing || fixed != null) return@LaunchedEffect
+                if (loadedRevision == state.mediaRevision &&
+                    (window.first == first || window.shelf.items.size == window.shelf.count)) return@LaunchedEffect
+                loading = true
+                if (query.isNotEmpty() && window.shelf.count == 0) delay(140)
+                // A long thumb drag issues only the last useful reads. Pages overlap
+                // on each side, so an ordinary fling has pictures ready to enter.
+                if (list.isScrollInProgress && window.at(timeline.start(list.firstVisibleItemIndex - LEADING)) == null) delay(45)
+                try {
+                    val revision = state.mediaRevision
+                    val next = sync.photoWindow(mac, query, video, order, first)
+                    ensureActive()
+                    window = next
+                    loadedRevision = revision
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { sync.problem("Couldn’t read the library. Sync again to retry.") }
+                finally { loading = false }
+            }
+            LaunchedEffect(ready.collections, cache, state.mediaRevision, query.isEmpty(), fixed == null) {
+                if (!active || ready.collections.isEmpty()) { stories = emptyList(); return@LaunchedEffect }
+                if (query.isNotEmpty() || fixed != null) return@LaunchedEffect
+                if (stories.isNotEmpty()) delay(900)
+                val next = sync.photoStories(mac, ready.collections)
+                snapshotFlow { list.isScrollInProgress || viewer != null }.first { !it }
+                fun ids(value: List<PhotoStory>) = value.map { s -> s.plan to s.tiles.map { it.item.id to it.saved } }
+                if (ids(next) != ids(stories)) stories = next
+            }
+            LaunchedEffect(story?.plan?.id, cache) {
+                val chosen = story ?: return@LaunchedEffect
+                try {
+                    val all = sync.storyTiles(mac, chosen.plan, 120)
+                    if (all.isNotEmpty() && story?.plan?.id == chosen.plan.id) story = chosen.copy(tiles = all)
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* The cover matches are still available. */ }
+            }
+
+            fun resize(step: Int, point: Offset? = null, size: IntSize = IntSize.Zero) {
+                val next = (density + step).coerceIn(2, 5)
+                if (next == density) return
+                val info = list.layoutInfo.visibleItemsInfo
+                val hit = point?.let { p -> info.firstOrNull { p.y >= it.offset && p.y < it.offset + it.size } }
+                    ?: info.firstOrNull()
+                if (hit != null && hit.index >= LEADING && timeline.rows > 0) {
+                    val row = (hit.index - LEADING).coerceAtMost(timeline.rows - 1)
+                    val group = timeline.group(row)
+                    val relativeY = if (point == null || hit.size == 0) 0f else ((point.y - hit.offset) / hit.size).coerceIn(0f, 1f)
+                    val x = if (point == null || size.width == 0) 0f else point.x / size.width
+                    val anchor = group.first + group.plan.itemAt(row - group.row, x, relativeY)
+                    val newColumns = next + if (wide) 2 else 0
+                    val after = PhotoTimeline(newColumns, count, sections, months = next >= 5, varied = next == 3)
+                    val newRow = after.rowOf(anchor)
+                    val section = after.group(newRow)
+                    val newHeight = size.width.toFloat() / newColumns * if (section.plan.feature(newRow - section.row)) 2 else 1
+                    val y = if (point == null) hit.offset else (point.y - relativeY * newHeight).roundToInt()
+                    list.requestScrollToItem(LEADING + newRow, -y)
+                }
+                density = next
+                touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            }
+            fun show(index: Int) {
+                if (tileAt(index) == null) return
+                val tiles = fixed ?: window.shelf.items
+                focus.clearFocus()
+                touch.performHapticFeedback(HapticFeedbackType.ContextClick)
+                val device = mac
+                val sort = order
+                viewer = if (fixed != null) OpenPhotos(tiles, 0, tiles.size, index, library = true)
+                else OpenPhotos(tiles, window.first, count, index, library = true) {
+                    sync.photoWindow(device, query, video, sort, it)
+                }
+            }
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (story != null || !embedded) IconButton({
+                        if (story != null) { leave(); order = PhotoOrder.Newest } else back()
+                    }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (story != null) "Back to library" else "Back")
                     }
-                })
-            FilterStrip(listOf("All","Photos","Videos"),kind) { kind=it; focus.clearFocus() }
-            AnimatedVisibility(mac && state.media.pending > 0) {
-                Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.FileDownload,null,Modifier.size(17.dp),tint=c.primary)
-                    val label = if (state.problem != null) state.problem.orEmpty()
-                        else if (state.mediaWaiting && !state.busy) "Waiting for Wi-Fi or your Mac"
-                        else if (state.busy) "Saving originals" else "Queued for sync"
-                    Text(label + " · " + number(state.media.pending),Modifier.weight(1f).padding(start=6.dp),style=t.bodySmall)
-                    if (state.media.bulk) TextButton({ sync.saveAllOriginals(false) }) { Text("Stop") }
-                }
-            }
-        }
-        if (!active || shelf.count == 0) {
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(24.dp)) {
-                Spacer(Modifier.height(22.dp))
-                PocketArt("sift",Modifier.size(90.dp))
-                Spacer(Modifier.height(14.dp))
-                Text(when {
-                    !active && mac -> "Bring your Mac along"
-                    !active -> "Choose your library"
-                    loading -> "Looking for photos"
-                    text.isNotBlank() || kind!="All" -> "No matches"
-                    mac -> "Waiting for Sift"
-                    else -> "No media yet"
-                },style=t.headlineMedium)
-                Spacer(Modifier.height(7.dp))
-                Text(when {
-                    !active && mac -> "Pair with Sift to browse your Mac’s photos and videos here."
-                    !active -> "Choose all photos and videos or select the ones you’d like to share."
-                    text.isNotBlank() || kind!="All" -> "Try a different name or clear the filters."
-                    mac -> "Keep Sift open while the first previews arrive. Your originals stay on the Mac until you save them."
-                    else -> "Your accessible photos and videos will appear here."
-                },style=t.bodyMedium,color=c.onSurfaceVariant)
-                Spacer(Modifier.height(20.dp))
-                if (!active) ToolButton("Sync settings",Icons.Outlined.Sync,connect)
-                else if (text.isNotBlank() || kind!="All") TextButton({ text=""; kind="All" }) { Text("Clear filters") }
-                else if (mac && !state.busy) TextButton({ sync.start() }) { Text("Sync now") }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(top=5.dp,bottom=12.dp),
-                verticalAlignment=Alignment.CenterVertically) {
-                Text(month,Modifier.weight(1f),style=t.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(number(shelf.count) + if (shelf.count==1) " item" else " items",style=t.labelMedium,color=c.onSurfaceVariant)
-            }
-            LazyVerticalGrid(columns=GridCells.Adaptive(105.dp),state=grid,
-                contentPadding=PaddingValues(start=8.dp,end=8.dp,bottom=40.dp),modifier=Modifier.weight(1f),
-                horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                items(shelf.count) { i ->
-                    val tile = shelf.items.getOrNull(i-first)
-                    val base=Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp))
-                    if (tile == null) Box(base.background(c.surfaceContainer))
-                    else key(tile.item.id) {
-                        Box(base.clickable(role=Role.Button) {
+                    if (story != null) {
+                        Text(story?.plan?.title.orEmpty(), Modifier.weight(1f), style = t.titleLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        PhotoSource(mac, state) {
+                            leave()
+                            order = PhotoOrder.Newest
                             focus.clearFocus()
-                            touch.performHapticFeedback(HapticFeedbackType.ContextClick)
-                            selected=tile
-                        }.semantics { contentDescription=tile.item.name }) {
-                            MediaPicture(tile,sync,Modifier.matchParentSize())
-                            if (tile.item.kind=="video") Icon(Icons.Outlined.PlayArrow,null,Modifier.align(Alignment.BottomStart)
-                                .padding(6.dp).size(23.dp).background(Color.Black.copy(alpha=0.54f),CircleShape).padding(3.dp),tint=Color.White)
-                            if (tile.saved!=null || tile.wanted!=0) Icon(when {
-                                tile.saved!=null -> Icons.Outlined.Check
-                                tile.wanted<0 -> Icons.Outlined.ErrorOutline
-                                else -> Icons.Outlined.Downloading
-                            },if (tile.saved!=null) "Saved" else "Transfer status",Modifier.align(Alignment.TopEnd).padding(6.dp)
-                                .size(23.dp).background(c.surface,CircleShape).padding(4.dp),tint=c.onSurface)
+                            library.requestScrollToItem(0)
+                            results.requestScrollToItem(0)
+                            mac = it
+                        }
+                        PhotoSearch(text, Modifier.padding(start = 4.dp).weight(1f)) { search(it) }
+                    }
+                    GalleryOptions(sync, state, mac, active, connect, kind, order, query.isNotEmpty(), density,
+                        changeKind = {
+                            asking?.cancel()
+                            asking = null
+                            answer = null
+                            note = null
+                            kind = it
+                            list.requestScrollToItem(0)
+                        }, changeOrder = { order = it; list.requestScrollToItem(0) }, resize = { resize(it) })
+                }
+                if (active && query.length >= 2) AskClaude(asking != null, answer != null, note, { ask() }) {
+                    leave()
+                    order = PhotoOrder.Newest
+                    results.requestScrollToItem(0)
+                }
+                if (active && ((mac && state.media.pending > 0) || state.problem != null)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 36.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(state.problem ?: (when {
+                            state.busy -> "Saving originals"
+                            state.mediaWaiting -> "Waiting for Wi-Fi or your Mac"
+                            else -> "Queued for sync"
+                        } + " · " + photoNumber(state.media.pending)), Modifier.weight(1f),
+                            style = t.bodySmall, color = c.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (state.media.bulk) TextButton({ sync.saveAllOriginals(false) }) { Text("Stop") }
+                    }
+                }
+                when {
+                    !active -> PhotoWelcome(mac, state, sync, connect, Modifier.weight(1f))
+                    count == 0 -> EmptyPhotos(mac, loading && fixed == null, query.isNotEmpty() || kind != "All" || fixed != null,
+                        state.busy, Modifier.weight(1f), { search(""); kind = "All" }) { sync.start() }
+                    else -> Box(Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(Modifier.fillMaxSize().testTag("photo-library")
+                            .pinchGridAt { step, point, size -> resize(step, point, size) },
+                            state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
+                            item("collections") {
+                                if (stories.isNotEmpty() && fixed == null && query.isEmpty() && kind == "All") {
+                                    StoryDeck(stories, sync, show = {
+                                        focus.clearFocus()
+                                        order = PhotoOrder.Newest
+                                        results.requestScrollToItem(0)
+                                        story = it
+                                    }) { group, tile ->
+                                        focus.clearFocus()
+                                        viewer = OpenPhotos(group.tiles, 0, group.tiles.size,
+                                            group.tiles.indexOf(tile).coerceAtLeast(0), library = false)
+                                    }
+                                } else Spacer(Modifier.fillMaxWidth().height(1.dp))
+                            }
+                            items(timeline.rows, key = { it }, contentType = { row ->
+                                if (timeline.group(row).row == row) "date" else "row"
+                            }) { row ->
+                                val group = timeline.group(row)
+                                if (group.row == row) {
+                                    val stamp = group.stamp
+                                    val title = when {
+                                        stamp != null -> remember(stamp, timeline.months) { photoHeading(stamp, timeline.months) }
+                                        order == PhotoOrder.Best -> "Matches"
+                                        else -> photoMonth(tileAt(group.first)?.item?.date ?: 0L)
+                                    }
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(title, Modifier.weight(1f).semantics { heading() }, style = t.titleLarge,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val amount = group.plan.count
+                                        Text(photoNumber(amount) + if (amount == 1) " item" else " items",
+                                            style = t.bodySmall, color = c.onSurfaceVariant)
+                                    }
+                                }
+                                MosaicRow(group.plan, row - group.row, { tileAt(it + group.first) }, sync) {
+                                    show(it + group.first)
+                                }
+                            }
+                        }
+                        PhotoScrubber(list, timeline.rows, LEADING) { row ->
+                            val group = timeline.group(row)
+                            val stamp = group.stamp ?: tileAt(timeline.start(row))?.item?.date
+                            if (stamp != null) photoHeading(stamp, timeline.months)
+                            else photoNumber(timeline.start(row) + 1) + " / " + photoNumber(count)
                         }
                     }
                 }
             }
+            if (active) viewer?.let { shown ->
+                PhotoViewer(shown, sync, {
+                    if (shown.library) {
+                        val id = shown.tile(shown.page)?.item?.id
+                        val match = fixed?.indexOfFirst { it.item.id == id } ?: -1
+                        val at = if (match >= 0) match else shown.position
+                        if (fixed == null && (count == 0 || window.at(at)?.item?.id != id)) {
+                            window = shown.window()
+                            loadedRevision = -1
+                        }
+                        returnIndex = at
+                    }
+                    viewer = null
+                }, open)
+            }
         }
     }
-    selected?.let { item ->
-        ModalBottomSheet(onDismissRequest={ selected=null },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=c.surface) {
-            MediaDetail(item,sync,{ selected=null },open)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GalleryOptions(
+    sync: SiftSync, state: SyncState, mac: Boolean, active: Boolean, connect: () -> Unit,
+    kind: String, order: PhotoOrder, searching: Boolean, density: Int,
+    changeKind: (String) -> Unit, changeOrder: (PhotoOrder) -> Unit, resize: (Int) -> Unit,
+) {
+    var shown by remember { mutableStateOf(false) }
+    val access = rememberPhotoAccess(sync, state) { sync.problem("Photo access is off. Allow it in Android settings.") }
+    val focus = LocalFocusManager.current
+    val c = MaterialTheme.colorScheme
+    val t = MaterialTheme.typography
+    val filtered = kind != "All" || order != PhotoOrder.Newest
+    IconButton({ focus.clearFocus(); shown = true }) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Tune, "Library options", Modifier.size(22.dp), tint = if (filtered) c.primary else c.onSurface)
+            if (state.busy) CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
         }
     }
-    dialog?.let { all ->
-        AlertDialog(onDismissRequest={ dialog=null },title={ Text("Save originals from Mac?") },
-            text={ Text(number(all.count) + " items · " + formatBytes(all.bytes) + " of known sizes. New media will follow. " +
-                (if (state.mobile) "Mobile data is on. " else "Transfers wait for Wi-Fi. ") +
-                "You can stop anytime and keep saved copies.") },
-            confirmButton={ TextButton({ dialog=null; sync.saveAllOriginals(true) }) { Text("Save all") } },
-            dismissButton={ TextButton({ dialog=null }) { Text("Cancel") } })
+    if (!shown) return
+    ModalBottomSheet(onDismissRequest = { shown = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            Text("Library options", style = t.titleLarge)
+            if (active) {
+                Spacer(Modifier.height(12.dp))
+                GalleryChoices(kinds, kind) { changeKind(it) }
+                val orders = if (searching) PhotoOrder.entries.toList() else PhotoOrder.entries - PhotoOrder.Best
+                GalleryChoices(orders.map { it.title }, order.title) { title ->
+                    changeOrder(orders.first { it.title == title })
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Photo size", Modifier.weight(1f), style = t.bodyLarge)
+                    IconButton({ resize(1) }, enabled = density < 5) {
+                        Icon(Icons.Outlined.Remove, "Smaller photos", Modifier.size(20.dp))
+                    }
+                    IconButton({ resize(-1) }, enabled = density > 2) {
+                        Icon(Icons.Outlined.Add, "Larger photos", Modifier.size(20.dp))
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.outlineVariant)
+            }
+            if (state.mac != null) {
+                val last = if (state.last > 0L) relativeTime(state.last) else null
+                Text(listOfNotNull(last?.let { "Synced $it" },
+                    if (state.screenshotLimit == 0) "Screenshots off" else "Up to ${state.screenshotLimit} screenshots")
+                    .joinToString("  ·  "), style = t.bodySmall, color = c.onSurfaceVariant)
+                if (!state.busy) ActionLine("Sync now", Icons.Outlined.Sync) { shown = false; sync.start() }
+            }
+            if (!mac && state.allMedia && state.access == MediaAccess.Selected)
+                ActionLine("Choose more photos", Icons.Outlined.AddPhotoAlternate) { shown = false; access() }
+            ActionLine(if (state.mac == null) "Connect Sift" else "Sync settings",
+                if (state.mac == null) Icons.Outlined.LaptopMac else Icons.Outlined.Settings) { shown = false; connect() }
+            if (state.media.bulk) ActionLine("Stop saving all", Icons.Outlined.Close) {
+                shown = false
+                sync.saveAllOriginals(false)
+            }
+        }
     }
 }
 
 @Composable
-private fun MediaDetail(tile: MediaTile, sync: SiftSync, close: () -> Unit, open: (Uri) -> Unit) {
-    val file = tile.item
-    val uri = tile.saved ?: tile.local
-    val touch = LocalHapticFeedback.current
-    val c = MaterialTheme.colorScheme
-    val t = MaterialTheme.typography
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(bottom=32.dp)) {
-        MediaPicture(tile,sync,Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(18.dp)),fit=true)
-        Spacer(Modifier.height(19.dp))
-        Text(file.name,style=t.titleLarge,maxLines=2,overflow=TextOverflow.Ellipsis)
-        Spacer(Modifier.height(4.dp))
-        Text(date(file.date) + "  ·  " + (if (file.size>0) formatBytes(file.size) else "Apple Photos"),
-            style=t.bodyMedium,color=c.onSurfaceVariant)
-        Spacer(Modifier.height(17.dp))
-        when {
-            uri != null -> ToolButton("Open in Pocket",Icons.AutoMirrored.Outlined.OpenInNew,{ close(); open(uri) },Modifier.fillMaxWidth())
-            tile.wanted>0 -> {
-                if (tile.offset>0 && file.size>0)
-                    LinearProgressIndicator(progress={ tile.offset.toFloat()/file.size },modifier=Modifier.fillMaxWidth())
-                Text(if (tile.offset>0) formatBytes(tile.offset) + " received" else "Waiting for the original from Sift",
-                    Modifier.padding(vertical=10.dp),style=t.bodyMedium,color=c.onSurfaceVariant)
-                OutlinedButton({ sync.saveOriginal(file.id,cancel=true) },Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text("Cancel transfer") }
-            }
-            else -> {
-                if (tile.wanted<0) Text("Sift couldn’t open this file. Check the original and retry.",
-                    style=t.bodyMedium,color=c.onSurfaceVariant,modifier=Modifier.padding(bottom=12.dp))
-                ToolButton(if (tile.wanted<0) "Retry download" else "Save original",Icons.Outlined.Download,{
-                    touch.performHapticFeedback(HapticFeedbackType.Confirm)
-                    sync.saveOriginal(file.id)
-                },Modifier.fillMaxWidth())
-            }
+private fun GalleryChoices(items: List<String>, selected: String, choose: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.forEach { value ->
+            FilterChip(selected = selected == value, onClick = { if (value != selected) choose(value) },
+                label = { Text(value) }, leadingIcon = if (value == selected) {
+                    { Icon(Icons.Outlined.Check, null, Modifier.size(16.dp)) }
+                } else null)
         }
+    }
+}
+
+@Composable
+private fun EmptyPhotos(mac: Boolean,loading: Boolean,filtered: Boolean,busy: Boolean,modifier: Modifier,
+                        clear: () -> Unit,start: () -> Unit) {
+    val t = MaterialTheme.typography
+    if (loading) {
+        Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(26.dp).semantics { contentDescription="Looking for photos" },strokeWidth=2.dp)
+        }
+        return
+    }
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)) {
+        PocketArt(if (mac) "sift" else "photo",Modifier.size(90.dp))
+        Spacer(Modifier.height(14.dp))
+        Text(when { filtered -> "No matches"; mac -> "Waiting for Sift"; else -> "No photos yet" },style=t.headlineMedium)
+        Spacer(Modifier.height(7.dp))
+        Text(when {
+            filtered -> "Try a colour, a place, words in the picture or a date like “last week”."
+            mac -> "Keep Sift open while the first previews arrive. Originals stay on the Mac until you save them."
+            else -> "The photos and videos you allow will appear here."
+        },style=t.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        if (filtered) TextButton(clear) { Text("Clear search") }
+        else if (mac && !busy) TextButton(start) { Text("Sync now") }
     }
 }

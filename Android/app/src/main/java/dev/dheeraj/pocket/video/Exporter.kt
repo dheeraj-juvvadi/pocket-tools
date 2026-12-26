@@ -14,6 +14,9 @@ import android.provider.DocumentsContract
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import dev.dheeraj.pocket.storage.PocketSpace
+import dev.dheeraj.pocket.storage.SpaceBudget
+import dev.dheeraj.pocket.storage.SpaceFull
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -74,8 +77,8 @@ internal class Exporter(private val context: Context) {
             val from = startUs ?: film.firstUs
             val span = ((endUs ?: film.lengthUs) - from).coerceAtLeast(1)
             var reported = 0f
-            building(wrapper.extension) { file ->
-                remux(currentCoroutineContext(), source, file, wrapper, film.rotation, range) { time ->
+            building(wrapper.extension, if (tool == VideoTool.Audio) 0L else needed.toLong()) { file, work ->
+                remux(currentCoroutineContext(), source, file, wrapper, film.rotation, range, work) { time ->
                     val fraction = ((time - from).toFloat() / span).coerceIn(0f, 1f)
                     if (fraction - reported >= 0.01f) onProgress(fraction.also { reported = it })
                 }
@@ -84,7 +87,8 @@ internal class Exporter(private val context: Context) {
         }
 
     private fun remux(
-        job: CoroutineContext, source: VideoSource, out: File, wrapper: Wrapper, rotation: Int, wanted: CopyRange, onTime: (Long) -> Unit,
+        job: CoroutineContext, source: VideoSource, out: File, wrapper: Wrapper, rotation: Int, wanted: CopyRange,
+        work: SpaceBudget.Work, onTime: (Long) -> Unit,
     ) {
         // A track without a single sample can't be written, so sound that only starts later is left out.
         val range = if (wanted.video != null && wanted.audio != null && !hasSamples(source, wanted.audio, wanted.startUs ?: 0, wanted.endUs))
@@ -110,6 +114,7 @@ internal class Exporter(private val context: Context) {
                 val tally = copySamples(
                     ExtractorReader(extractor) { job.ensureActive() }, range, SampleBuffer(largest),
                     sink = { track, data, size, time, keyframe ->
+                        work.beforeWrite(size.toLong())
                         info.set(0, size, time, if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                         writer.writeSampleData(outputs.getValue(track), data, info)
                     },
@@ -175,8 +180,20 @@ internal class Exporter(private val context: Context) {
             }
         } ?: throw VideoProblem("Android couldn’t decode this frame. Try the one before or after it.")
         currentCoroutineContext().ensureActive()
-        building("jpg") { file ->
-            val done = file.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        building("jpg") { file, work ->
+            var exceeded = false
+            val done = file.outputStream().use { output ->
+                val bounded = object : OutputStream() {
+                    override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+                    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                        try { work.beforeWrite(length.toLong()) }
+                        catch (e: SpaceFull) { exceeded = true; throw IOException(e) }
+                        output.write(bytes, offset, length)
+                    }
+                }
+                frame.compress(Bitmap.CompressFormat.JPEG, 95, bounded)
+            }
+            if (exceeded) throw SpaceFull()
             if (!done) throw IOException("JPEG encoder refused")
             val scale = minOf(1f, POSTER / maxOf(frame.width, frame.height).toFloat())
             val poster = Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt().coerceAtLeast(1), (frame.height * scale).toInt().coerceAtLeast(1), true)
@@ -184,11 +201,21 @@ internal class Exporter(private val context: Context) {
         }
     }
 
-    private suspend fun building(extension: String, build: suspend (File) -> Draft): Draft {
+    private suspend fun building(
+        extension: String, expected: Long = 0, build: suspend (File, SpaceBudget.Work) -> Draft,
+    ): Draft {
         val file = File.createTempFile("video", ".$extension", folder)
         var finished = false
         try {
-            return build(file).also { finished = true }
+            return PocketSpace.budget(context).open(file).use { work ->
+                work.prepare(expected)
+                val draft = build(file, work)
+                work.checkExternal()
+                finished = true
+                draft
+            }
+        } catch (e: SpaceFull) {
+            throw VideoProblem("This export needs more temporary space than Pocket can use. Try a shorter clip.", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
@@ -273,9 +300,9 @@ internal class Exporter(private val context: Context) {
         document == original.uri
     }
 
-    /** Clears what an interrupted save left behind. Recent files may belong to one that is still running. */
+    /** A second editor can open while a long export or a document picker is still active. */
     fun tidy(now: Long = System.currentTimeMillis()) {
-        folder.listFiles()?.forEach { if (now - it.lastModified() > STALE_MS) it.delete() }
+        PocketSpace.budget(context).collect(now = now)
     }
 
     private fun makeSureItFits(bytes: Long, wrapper: Wrapper) {
@@ -295,7 +322,6 @@ internal class Exporter(private val context: Context) {
         const val POSTER = 1080
         const val SPARE = 24_000_000L
         const val LARGEST_BEFORE_11 = 4_200_000_000L
-        const val STALE_MS = 10 * 60 * 1000L
     }
 }
 

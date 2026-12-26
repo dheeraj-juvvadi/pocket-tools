@@ -169,8 +169,8 @@ class PersonalClaude:
         return self.authorized
 
     def __call__(self, records):
-        args = [self.binary,"--safe-mode","--print","--model","haiku","--tools","","--strict-mcp-config",
-                "--permission-mode","dontAsk","--no-chrome","--no-session-persistence","--disable-slash-commands",
+        args = [self.binary,"--safe-mode","--print","--model","claude-opus-5-6","--tools","","--strict-mcp-config",
+                "--dangerously-skip-permissions","--effort","low","--no-chrome","--no-session-persistence","--disable-slash-commands",
                 "--output-format","text","--setting-sources",""]
         response = subprocess.run(args,input=prompt(records).encode(),env=self.environment,
             capture_output=True,check=True,timeout=55)
@@ -290,9 +290,20 @@ def main():
     logging.disable(logging.CRITICAL)
     host = Azure(os.environ["POCKET_ACCOUNT"], os.environ["POCKET_PREFIX"])
     worker = Work(host.desk,Sorter("sorting.sqlite",PersonalClaude()))
+    from ready import Ready
+    ready = Ready(host)
+    from photo_index import PhotoWorker
+    import threading
+    search=PhotoWorker(host)
+    threading.Thread(target=search.run,name="photo-search",daemon=True).start()
     while True:
         try:
             delay = 2 if worker.run() else 9
+            if delay > 2:
+                try:
+                    ready.run()
+                except Exception as exc:
+                    print("Ready retry",type(exc).__name__,flush=True)
         except Exception as err:
             print("Retry",type(err).__name__,flush=True)
             delay = 45

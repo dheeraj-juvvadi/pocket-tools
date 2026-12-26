@@ -1,4 +1,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="scan_camera" path="scan-camera/" />
-    <cache-path name="verified_update" path="verified-update/" />
+    <cache-path name="ready_input" path="ready-input/" />
+    <cache-path name="photo_edit" path="photo-edit/" />
 </paths>

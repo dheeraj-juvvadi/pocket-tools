@@ -3,14 +3,18 @@ package dev.dheeraj.pocket.scan
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** A small, deterministic offline fallback for already-taken photos. The input is a thumbnail. */
+/** Shared by the viewfinder and editor. The input is a thumbnail. */
 internal object DocumentEdges {
     private data class Hit(val along: Int, val across: Float)
     private data class Line(val slope: Float, val intercept: Float)
 
     fun find(width: Int, height: Int, colors: IntArray, strict: Boolean = false): Crop? {
         if (width < 48 || height < 48 || colors.size.toLong() != width.toLong() * height) return null
-        val lum = IntArray(colors.size) { luma(colors[it]) }
+        return findLuma(width, height, IntArray(colors.size) { luma(colors[it]) }, strict)
+    }
+
+    fun findLuma(width: Int, height: Int, lum: IntArray, strict: Boolean = true): Crop? {
+        if (width < 48 || height < 48 || lum.size.toLong() != width.toLong() * height) return null
 
         // Search perpendicular to each edge. A candidate must be supported by a contiguous
         // run of scan lines. This avoids snapping a corner to a lone shadow or text fragment.

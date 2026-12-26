@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -60,6 +61,28 @@ class ScannerRoundTripTest {
         }
         image.recycle()
         return store.import(uri, InputSource.SystemCamera).copy(crop = crop)
+    }
+
+    @Test fun nativeCaptureFindsClearEdgesAndKeepsTheFullPageForReset() = runBlocking {
+        val store = workspace()
+        try {
+            val (image, expected) = placeDocument()
+            val out = ByteArrayOutputStream()
+            check(image.compress(Bitmap.CompressFormat.JPEG, 94, out))
+            image.recycle()
+            val page = store.capture(out.toByteArray())
+            expected.points.zip(page.crop.points).forEach { (target, found) ->
+                assertEquals(target.x, found.x, .035f)
+                assertEquals(target.y, found.y, .035f)
+            }
+            val reset = store.render(page.copy(crop = Crop.Full), 1024)
+            assertEquals(480, reset.width)
+            assertEquals(640, reset.height)
+            reset.recycle()
+            assertTrue(runCatching { store.capture(ByteArray(0)) }.isFailure)
+        } finally {
+            store.delete()
+        }
     }
 
     @Test fun fullEditionReadsTextAndWritesASearchableScanLocally() = runBlocking {

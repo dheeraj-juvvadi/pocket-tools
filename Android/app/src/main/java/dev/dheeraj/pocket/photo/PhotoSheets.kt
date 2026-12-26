@@ -1,7 +1,5 @@
 package dev.dheeraj.pocket.photo
 
-import android.content.ClipData
-import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +22,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Share
@@ -57,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -66,10 +64,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.dheeraj.pocket.PocketFile
 import dev.dheeraj.pocket.fit.FitDraft
 import dev.dheeraj.pocket.fit.LimitChooser
 import dev.dheeraj.pocket.fit.displayBytes
 import dev.dheeraj.pocket.fit.exactBytes
+import dev.dheeraj.pocket.ui.openFile
+import dev.dheeraj.pocket.ui.openIcon
 
 
 @Composable
@@ -253,20 +254,8 @@ internal fun ExportPhotoSheet(editor: PhotoSession, onDismiss: () -> Unit, onCre
 internal fun PhotoResultSheet(editor: PhotoSession, copy: PhotoCopy, onDismiss: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
-    fun launch(share: Boolean) {
-        try {
-            val intent = if (share) Intent(Intent.ACTION_SEND).apply {
-                type = copy.mime
-                putExtra(Intent.EXTRA_STREAM, copy.uri)
-                clipData = ClipData.newRawUri(copy.name, copy.uri)
-            } else Intent(Intent.ACTION_VIEW).setDataAndType(copy.uri, copy.mime)
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            context.startActivity(if (share) Intent.createChooser(intent, "Share photo") else intent)
-        } catch (_: Exception) {
-            error = if (share) "Sharing isn’t available on this phone." else "No app can open this file."
-        }
-    }
+    val file = PocketFile(copy.uri, copy.name, copy.mime, 0L)
+    val view = { context.openFile(file) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -275,7 +264,8 @@ internal fun PhotoResultSheet(editor: PhotoSession, copy: PhotoCopy, onDismiss: 
                 Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                EditedThumbnail(editor, 86.dp, modifier = Modifier.photoEntrance())
+                EditedThumbnail(editor, 86.dp, modifier = Modifier.photoEntrance().clip(RoundedCornerShape(16.dp))
+                    .clickable(role = Role.Button, onClick = view).semantics { contentDescription = "Open saved photo" })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Outlined.CheckCircle, null, tint = colors.primary)
@@ -289,14 +279,13 @@ internal fun PhotoResultSheet(editor: PhotoSession, copy: PhotoCopy, onDismiss: 
                         style = MaterialTheme.typography.labelLarge, color = colors.primary)
                 }
             }
-            error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(onClick = { launch(false) }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp))
+                FilledTonalButton(onClick = view, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+                    Icon(file.openIcon, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Open")
                 }
-                FilledTonalButton(onClick = { launch(true) }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+                FilledTonalButton(onClick = { context.openFile(file, share = true) }, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
                     Icon(Icons.Outlined.Share, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Share")
