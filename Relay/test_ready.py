@@ -300,6 +300,70 @@ class ReadyTests(unittest.TestCase):
             worker.run()
             self.assertEqual(reader.call_count,3)
 
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "Azure runtime only")
+    def test_delivery_retries_survive_restart_without_rescanning_or_crossing_scopes(self):
+        import ready
+        from unittest.mock import Mock
+        for outage in ("owner", "phone", "settings", "rekey", "disabled", "unpair", "sources", "damaged"):
+            with self.subTest(outage=outage), tempfile.TemporaryDirectory() as work:
+                host=Mock()
+                desk,box=host.desk,host.session.return_value
+                config=dict(enabled=True,version=1,key="a"*43,slot="b"*32,Gmail=True)
+                host.desired.return_value=dict(slot=config["slot"],mode="linked")
+                host.closed.return_value=host.detached.return_value=False
+                store={}
+                online=False
+                def get(channel,name,limit):
+                    if name==ready.CONFIG:
+                        if outage=="settings" and not online and store.get("preparing"):
+                            raise OSError("Cannot recheck settings")
+                        return json.dumps(config)
+                    return store.get((channel,name))
+                def put(channel):
+                    def publish(name,data,overwrite):
+                        if name==ready.ACTIVITY:
+                            event=decrypt(config["key"],data,ready.ACTIVITY_BINDING)
+                            if event.get("phase")=="preparing":store["preparing"]=True
+                        if name==ready.FEED and not online and channel is (box if outage=="phone" else desk):
+                            raise OSError("Service unavailable")
+                        store[channel,name]=data
+                    return publish
+                desk.upload_blob.side_effect=put(desk)
+                box.upload_blob.side_effect=put(box)
+                quote="Please upload your CV for the workshop."
+                reader=Mock(return_value=([dict(source="Gmail",quote=quote)],{"Gmail":[quote]}))
+                path=Path(work)/"budget.json"
+                with patch("ready.read",side_effect=get),patch("ready.time.time",return_value=NOW) as clock, \
+                        patch("ready.Rate",side_effect=lambda _:Rate(path)):
+                    with self.assertRaises(OSError):
+                        ready.Ready(host,reader).run()
+                    self.assertEqual(reader.call_count,1)
+                    self.assertEqual(Rate(path).next_at,NOW+ready.TTL)
+                    for file in Path(work).iterdir():
+                        self.assertNotIn(quote.encode(),file.read_bytes())
+                        self.assertNotIn(config["key"].encode(),file.read_bytes())
+                    if outage=="rekey":config["key"]="c"*43
+                    if outage=="disabled":config["enabled"]=False
+                    if outage=="unpair":config["slot"]=""
+                    if outage=="sources":config.update(Gmail=False,WhatsApp=True)
+                    if outage=="damaged":path.with_suffix(".pending").write_bytes(b"broken")
+                    online=True
+                    clock.return_value+=65
+                    restored=ready.Ready(host,reader)
+                    restored.run()
+                    clock.return_value+=65
+                    restored.run()
+                    self.assertEqual(reader.call_count,1)
+                    self.assertEqual(list(Path(work).iterdir()),[path])
+                    if outage in {"rekey","disabled","unpair","sources","damaged"}:
+                        self.assertNotIn((box,ready.FEED),store)
+                        self.assertNotIn((desk,ready.FEED),store)
+                    else:
+                        for target in (desk,box):
+                            view=decrypt(config["key"],store[target,ready.FEED])
+                            self.assertEqual(view["items"][0]["quote"],quote)
+                            self.assertEqual(view["nextCheck"],NOW+ready.TTL)
+
     def test_worker_hands_off_only_phases_and_skips_without_recharging(self):
         import ready
         from unittest.mock import Mock

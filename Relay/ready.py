@@ -21,6 +21,7 @@ FEED = "ready/view"
 PULSE = "ready/check"
 CONFIG = "ready/settings"
 BINDING = b"pocket-sift/2/ready/1/view"
+PENDING = b"pocket-sift/2/ready/1/pending/"
 ACTIVITY = "ready/activity"
 ACTIVITY_BINDING = b"pocket-sift/2/ready/1/activity"
 PHASES = {"connecting","gmail","whatsapp","review","forms","preparing","budget","cooldown","current","upcoming"}
@@ -210,8 +211,35 @@ class Ready:
     def __init__(self, host, reader=read_context):
         self.host,self.desk,self.reader=host,host.desk,reader
         self.rate=Rate("ready-budget.json")
+        self.pending=self.rate.path.with_suffix(".pending")
         self.next_check=0
         self.previous_slot=None
+
+    @staticmethod
+    def pending_binding(state):
+        _,slot,sources=state
+        return PENDING + (slot + "/" + ",".join(sorted(sources))).encode("ascii")
+
+    def stage(self,state,view):
+        # Protect a completed check across an interrupted settings read, upload
+        # or service restart. The spool never contains the account key.
+        temp=self.pending.with_suffix(".pending.part")
+        try:
+            temp.write_bytes(encrypt(state[0],view,self.pending_binding(state)))
+            os.replace(temp,self.pending)
+        except OSError:
+            # A full disk should not prevent a successful online delivery.
+            print("Ready offline retry unavailable",flush=True)
+
+    def recover(self,state):
+        if not self.pending.exists():return
+        view=decrypt(state[0],self.pending.read_bytes(),self.pending_binding(state))
+        # Changing the key, paired phone or active sources invalidates the
+        # packet. A later scheduled check also supersedes an older packet.
+        if view and view.get("nextCheck")==self.rate.next_at:
+            self.desk.upload_blob(FEED,encrypt(state[0],view),overwrite=True)
+            self.previous_slot=None
+        self.pending.unlink(missing_ok=True)
 
     def linked(self,slot):
         if not slot:return None
@@ -227,9 +255,11 @@ class Ready:
         self.next_check=now+15
         state=settings(read(self.desk,CONFIG,1024))
         if not state:
+            self.pending.unlink(missing_ok=True)
             self.previous_slot=None
             self.next_check=now+45
             return
+        self.recover(state)
         key,slot,sources=state
         owner=read(self.desk,PULSE,1)
         # The Mac makes the first request when a slot is authorized.
@@ -311,19 +341,24 @@ class Ready:
             elif skip:
                 progress(skip)
             if not view:return
-            if settings(read(self.desk,CONFIG,1024))!=state:return
             view["connected"]=sorted(set(view.get("connected",[])).intersection(sources))
             view["items"]=merge(view.get("items",[]),[],now,sources)
             view["collections"]=merge_collections(view.get("collections",[]),[],now,sources)
             changed=need or repaired or view.get("nextCheck")!=self.rate.next_at
             view["nextCheck"]=self.rate.next_at
+            if need:self.stage(state,view)
+            if settings(read(self.desk,CONFIG,1024))!=state:
+                self.pending.unlink(missing_ok=True)
+                return
             payload=encrypt(key,view)
             if changed:
                 self.desk.upload_blob(FEED,payload,overwrite=True)
-            if box and (changed or fresh or mobile or owner) and self.linked(slot) is not None:
+                if need:self.pending.unlink(missing_ok=True)
+            if box and (changed or fresh or mobile or owner):
                 # An interrupted phone delivery is retried from the owner feed,
                 # without a second call to Sonnet or either connector.
                 self.previous_slot=None
+                if self.linked(slot) is None:return
                 box.upload_blob(FEED,payload,overwrite=True)
                 self.previous_slot=slot
         finally:
