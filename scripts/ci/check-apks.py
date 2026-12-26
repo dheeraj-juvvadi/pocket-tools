@@ -1,0 +1,47 @@
+"""Check the actual deliverables after Android's packaging and resource shrinking."""
+
+from pathlib import Path
+from zipfile import ZipFile
+
+
+def check_apk(edition: str, build: str, extractor: bytes) -> None:
+    outputs = Path("app/build/outputs")
+    folder = outputs / "apk" / edition / build
+    pattern = "*-unsigned.apk" if build == "release" else "*.apk"
+    apks = list(folder.glob(pattern))
+    if len(apks) != 1:
+        raise SystemExit(f"Expected one {pattern} in {folder}, found {len(apks)}")
+    if build == "release":
+        mapping = outputs / "mapping" / f"{edition}Release" / "mapping.txt"
+        if not mapping.is_file() or not mapping.stat().st_size:
+            raise SystemExit(f"Missing R8 mapping for {edition} release")
+
+    with ZipFile(apks[0]) as apk:
+        libs = [
+            name for name in apk.namelist()
+            if name.startswith("lib/") and name.endswith(".so")
+        ]
+        abis = {name.split("/")[1] for name in libs}
+        # R8 may shorten the path of a raw resource. Compare its contents instead.
+        pinned = any(
+            apk.read(entry) == extractor for entry in apk.infolist()
+            if entry.file_size == len(extractor)
+        )
+        if edition == "full":
+            if abis != {"arm64-v8a"}:
+                raise SystemExit(f"Expected only arm64-v8a in Full, found {sorted(abis)}")
+            if "lib/arm64-v8a/libpython.so" not in libs or not pinned:
+                raise SystemExit("Full must contain Python and the pinned yt-dlp")
+        else:
+            if pinned or any(name.endswith("/libpython.so") for name in libs):
+                raise SystemExit("Lite unexpectedly contains the Full media runtime")
+            if abis and not {"arm64-v8a", "x86_64"} <= abis:
+                raise SystemExit(f"Lite does not support both arm64-v8a and x86_64: {sorted(abis)}")
+    print(f"{apks[0].name}: {', '.join(sorted(abis)) or 'no native libraries'}")
+
+
+if __name__ == "__main__":
+    payload = Path("app/src/full/res/raw/ytdlp").read_bytes()
+    check_apk("lite", "debug", payload)
+    check_apk("lite", "release", payload)
+    check_apk("full", "release", payload)

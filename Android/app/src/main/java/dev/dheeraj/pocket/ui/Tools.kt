@@ -1,0 +1,184 @@
+package dev.dheeraj.pocket.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.dheeraj.pocket.*
+import dev.dheeraj.pocket.download.engine.DownloadEngine
+
+@Composable
+internal fun FilterStrip(items: List<String>, selected: String, select: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val feedback = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 19.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (value in items) {
+            val on = value == selected
+            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
+                .clickable(role = Role.Tab) {
+                    if (!on) feedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+                    select(value)
+                }, contentAlignment = Alignment.Center) {
+                Text(value, style = MaterialTheme.typography.labelMedium,
+                    color = if (on) c.background else c.onSurfaceVariant,
+                    modifier = Modifier.background(if (on) c.onSurface else c.surfaceContainer,
+                        RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 11.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ActionLine(title: String, icon: ImageVector, action: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(11.dp))
+        .clickable(role = Role.Button, onClick = action), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Icon(icon, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(title, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+@Composable
+fun ToolsScreen(store: PocketStore, back: () -> Unit, open: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
+    var search by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf("All") }
+    val tools = remember(search, category) {
+        ToolCatalog.all.filter { (category == "All" || it.group == category) && it.matches(search) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Header("All tools", back)
+        TextField(search, { search = it.take(100) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); if (tools.size == 1) open(tools[0].id) }),
+            placeholder = { Text("Search tools") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = { if (search.isNotEmpty()) IconButton({ search = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
+            shape = RoundedCornerShape(17.dp),
+            colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                focusedContainerColor = c.surfaceContainer, unfocusedContainerColor = c.surfaceContainer),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp))
+        FilterStrip(listOf("All") + ToolCatalog.groups, category) { category = it }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+            if (tools.isEmpty()) item {
+                Text("No matching tools", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 22.dp))
+                TextButton({ category = "All"; search = "" }) { Text("Clear filters") }
+            }
+            for (group in ToolCatalog.groups) {
+                val entries = tools.filter { it.group == group }
+                if (entries.isNotEmpty()) {
+                    item(key = group) {
+                        Text(group, style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+                    }
+                    items(entries, key = { it.id }) { tool ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .clickable { open(tool.id) }.heightIn(min = 68.dp).padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(tool.icon, null, tint = c.onSurfaceVariant, modifier = Modifier.size(24.dp))
+                            Column(Modifier.padding(start = 15.dp, end = 4.dp).weight(1f)) {
+                                Text(tool.title, style = MaterialTheme.typography.titleSmall)
+                                Text(tool.summary, color = c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                            }
+                            val pinned = tool.id in store.pinned
+                            IconButton({ store.togglePin(tool.id) }) {
+                                Icon(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                    if (pinned) "Unpin " + tool.title else "Pin " + tool.title,
+                                    Modifier.size(18.dp), tint = if (pinned) c.primary else c.outline)
+                            }
+                        }
+                    }
+                    item { HorizontalDivider(Modifier.padding(top = 10.dp), color = c.outlineVariant) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(store: PocketStore, engine: DownloadEngine, back: () -> Unit, open: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val qualities = listOf(0 to "Best", 2160 to "4K", 1080 to "1080p", 720 to "720p", 480 to "480p")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Header("Settings", back)
+        @Composable fun Label(title: String) =
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 5.dp))
+        Label("Appearance")
+        FilterStrip(Look.entries.map { it.name },store.look.name) { store.setTheme(Look.valueOf(it)) }
+        Label("Sound and touch")
+        Column(Modifier.padding(horizontal = 20.dp)) {
+            val feedback = androidx.compose.ui.platform.LocalHapticFeedback.current
+            Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).clip(RoundedCornerShape(14.dp))
+                .clickable { open("voices") }, verticalAlignment = Alignment.CenterVertically) {
+                PocketArt(store.sound.voice.art, Modifier.size(45.dp))
+                Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
+                    Text("Voices and pops", style = MaterialTheme.typography.titleSmall)
+                    Text(if (store.sound.mode == Feedback.Voice) store.sound.voice.label else store.sound.mode.label,
+                        color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+                Icon(Icons.Outlined.ChevronRight, null, tint = c.outline)
+            }
+            Row(Modifier.fillMaxWidth().heightIn(min = 62.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Haptics", style = MaterialTheme.typography.titleSmall)
+                    Text("Feel each snap and save. Follows system vibration settings.", style = MaterialTheme.typography.bodySmall,
+                        color = c.onSurfaceVariant)
+                }
+                Switch(store.haptics, { value ->
+                    if (!value) feedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff)
+                    store.setTouchFeedback(value)
+                }, modifier = Modifier.semantics { contentDescription = "Haptics" })
+            }
+            ActionLine("Replay opening", Icons.Outlined.Replay) { open("welcome") }
+        }
+        Label("Preferred video quality")
+        FilterStrip(qualities.map { it.second }, qualities.firstOrNull { it.first == store.preferredHeight }?.second ?: "Best") { label ->
+            store.setResolution(qualities.first { it.second == label }.first)
+        }
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 36.dp)) {
+            Text("You can change this before saving each video.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+            HorizontalDivider(Modifier.padding(vertical = 26.dp), color = c.outlineVariant)
+            Text(if (engine.supportsSites) "Pocket" else "Pocket Lite", style = MaterialTheme.typography.titleLarge)
+            Text(if (engine.supportsSites) "Direct links, media streams and supported video sites."
+                else "Direct links, media streams and videos embedded in web pages.",
+                style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            Text("Downloads go to Downloads/Pocket. Your scans and edits stay where you save them.",
+                style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp))
+            Text("Pocket reads the clipboard only when you paste. Save media you have permission to keep.",
+                style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp))
+            Spacer(Modifier.height(15.dp))
+            ActionLine("Clear history", Icons.Outlined.History) { confirm = true }
+            Text("Version " + BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant,
+                modifier = Modifier.padding(top = 22.dp))
+        }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false }, title = { Text("Clear history?") },
+        text = { Text("Saved files and current downloads will stay in place.") },
+        confirmButton = { TextButton({ store.clearHistory(); engine.clearFinished(); confirm = false }) { Text("Clear history") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } }
+    )
+}

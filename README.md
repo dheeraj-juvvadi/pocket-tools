@@ -18,4 +18,44 @@ Only save material you are allowed to keep. Pages requiring authentication, copy
 
 ## Android
 
-The Android application is in development. The project supports a native Lite build and a Full build with a local site extractor. Installation notes and measured release sizes will follow with the application sources.
+Requires Android 8.0 or newer. The two editions have separate package IDs and can coexist on one device.
+
+- **Lite** uses the platform codecs, native HTTP downloads, embedded video discovery and supported HLS and DASH playlists.
+- **Full** runs on ARM64. It adds a pinned yt-dlp site extractor and optional on-device Gemini Nano suggestions on supported devices. Text recognition and the document camera use Google Play services when available. The app can also import photos and let you correct page corners yourself.
+
+Share a link or files with Pocket, or open a file from the home screen. Tap a recent file to see compatible tools. Pin your favourites in All tools. The app follows the system appearance and has optional voices and touch feedback.
+
+- **Photo** offers curves, a colour mixer, straightening, cropping, a histogram, film and digital looks, undo and saved presets. The film looks are original interpretations for processed sRGB images. No third-party camera profiles are included.
+- **Fit to size** keeps the actual JPEG under a decimal byte limit. For example, a 50 KB upload accepts at most 49,999 bytes. Specify the exact pixel dimensions or let Pocket adjust the resolution. The file is saved as a new copy.
+- **Documents** includes scanning, OCR, page ordering, merging, splitting, image conversion, compression and password protection. To open a protected document, supply its password.
+- **Video** includes keyframe-aligned trimming, audio extraction, muting and frame export. File support depends on the codecs in the source and on the device.
+- **Other tools** include screenshot actions, a colour picker, batch image processing, metadata removal, and QR code creation and reading.
+
+### Build and test
+
+Use JDK 17 with Android SDK platform 37.0 and build tools 36.0.0. Set the Android SDK path in the environment or in the untracked local properties file.
+
+```sh
+./scripts/fetch-extractor.sh
+cd Android
+./gradlew :app:testLiteDebugUnitTest :app:testFullDebugUnitTest
+./gradlew :app:assembleLiteDebug :app:assembleFullDebug
+./gradlew :app:assembleLiteRelease :app:assembleFullRelease
+python3 ../scripts/ci/check-apks.py
+```
+
+A Lite-only build can skip the extractor download. The release tasks produce unsigned, minified APKs. Run the device tests with a single compatible Android emulator or test device attached.
+
+```sh
+./gradlew :app:connectedLiteDebugAndroidTest
+# ARM64 device
+./gradlew :app:connectedFullDebugAndroidTest
+```
+
+GitHub Actions uses standard public runners. The Android jobs test both editions, inspect their release packages and run the Lite instrumentation suite on API 35. The Mac job builds and tests against generated local media. Test reports are temporary. APKs and signing keys are not published by these workflows.
+
+### Third-party components
+
+The application uses AndroidX, Kotlin, ZXing, Google Play services and ML Kit. The Inter and Newsreader font licences are in the Android assets. Pocket's optional short voices and effects were generated with OpenAI Sound.
+
+The Full edition depends on [youtubedl-android](https://github.com/JunkFood02/youtubedl-android) 0.18.1, which declares GPL-3.0 in its Maven metadata. The build fetches the [yt-dlp Unix zipapp](https://github.com/yt-dlp/yt-dlp#licensing) and verifies its checksum. It is excluded from source control. Review the licences and corresponding source obligations of all bundled components before redistributing binaries. Pocket Bar uses separately installed executables.

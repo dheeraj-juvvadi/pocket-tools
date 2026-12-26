@@ -1,0 +1,252 @@
+package dev.dheeraj.pocket.fit
+
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.dheeraj.pocket.ui.Header
+import dev.dheeraj.pocket.ui.PocketArt
+import dev.dheeraj.pocket.ui.ToolButton
+
+@Composable
+fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit) {
+    val session: FitSession = viewModel()
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val snackbar = remember { SnackbarHostState() }
+    val savedCallback = rememberUpdatedState(onSaved)
+    val next by rememberUpdatedState(dev.dheeraj.pocket.ui.LocalNextAction.current)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
+        it?.let(session::open)
+    }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        it?.let(session::open)
+    }
+    val destination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) {
+        session.finishSave(it)
+    }
+    fun pickFile() {
+        try { files.launch(arrayOf("image/*")) }
+        catch (_: Exception) { session.notice = "The file picker is unavailable." }
+    }
+    fun choose() {
+        focus.clearFocus()
+        try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        catch (_: Exception) { pickFile() }
+    }
+    fun save() {
+        focus.clearFocus()
+        val name = session.startSave() ?: return
+        try { destination.launch(name) }
+        catch (_: Exception) {
+            session.finishSave(null)
+            session.notice = "Can’t open a save location. Try Share instead."
+        }
+    }
+
+    LaunchedEffect(initial) { session.start(initial, ::choose) }
+    LaunchedEffect(session.notice) {
+        session.notice?.let {
+            snackbar.showSnackbar(it, withDismissAction = true)
+            session.notice = null
+        }
+    }
+    LaunchedEffect(session.shared) {
+        session.shared?.let { uri ->
+            session.shared = null
+            try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("JPEG copy", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, "Share JPEG"))
+            } catch (_: Exception) {
+                session.notice = "Sharing isn’t available. Try saving a copy."
+            }
+        }
+    }
+    LaunchedEffect(session.saved) {
+        session.saved?.let { saved ->
+            savedCallback.value(saved.uri, saved.name)
+            if (snackbar.showSnackbar("Saved ${saved.name}", actionLabel = if (next == null) "Open" else "More tools",
+                    withDismissAction = true) == SnackbarResult.ActionPerformed) {
+                val use = next
+                if (use != null) use(saved.uri) else try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved.uri, "image/jpeg")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                } catch (_: Exception) { session.notice = "No app can open this photo." }
+            }
+            session.saved = null
+        }
+    }
+
+    BackHandler(enabled = session.writing) { session.notice = "Finishing your copy…" }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                Header("Fit to size", { if (!session.writing) onBack() }) {
+                    if (session.input != null) {
+                        TextButton(onClick = ::choose, enabled = !session.loading && !session.writing) {
+                            Text("Change")
+                        }
+                    }
+                }
+                if (session.input == null) FitEntry(session, ::choose, ::pickFile)
+                else FitWorkspace(session, ::save)
+            }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+@Composable
+private fun FitEntry(session: FitSession, choose: () -> Unit, files: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 398.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            PocketArt("photo", Modifier.size(172.dp))
+            Text(if (session.loading) "Opening photo" else "A photo for a form",
+                style = MaterialTheme.typography.headlineLarge, color = colors.primary, textAlign = TextAlign.Center)
+            if (session.loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else {
+                Text(session.problem ?: "Set a file limit and save a JPEG that fits. Your original stays untouched.",
+                    style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+                    color = if (session.problem == null) colors.onSurfaceVariant else colors.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                ToolButton("Choose a photo", Icons.Outlined.PhotoLibrary, choose, Modifier.fillMaxWidth())
+                TextButton(onClick = files, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Outlined.FolderOpen, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Browse files")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FitWorkspace(session: FitSession, save: () -> Unit) {
+    val focus = LocalFocusManager.current
+    val colors = MaterialTheme.colorScheme
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 600.dp && maxHeight >= 360.dp
+        val inline = maxHeight < 380.dp
+        val previewWidth = (maxWidth * .38f).coerceAtMost(288.dp)
+        val scroll = rememberScrollState()
+        val compact = maxWidth < 322.dp * LocalDensity.current.fontScale
+        val actions: @Composable () -> Unit = {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    enabled = session.ready, onClick = { focus.clearFocus(); session.share() },
+                    shape = RoundedCornerShape(50), modifier = Modifier.heightIn(min = 54.dp)
+                ) {
+                    Icon(Icons.Outlined.Share, if (compact) "Share" else null, Modifier.size(20.dp))
+                    if (!compact) {
+                        Spacer(Modifier.width(8.dp))
+                        Text("Share")
+                    }
+                }
+                Button(
+                    enabled = session.ready, onClick = save, shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f).heightIn(min = 54.dp)
+                ) {
+                    Text(if (session.writing) "Preparing…" else "Save copy", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+        Column(Modifier.fillMaxSize()) {
+            if (session.loading || session.writing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (wide) {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(
+                        Modifier.width(previewWidth).fillMaxHeight().verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, top = 8.dp, bottom = 20.dp)
+                    ) { FitPreview(session, sidePanel = true) }
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll).padding(vertical = 8.dp)) {
+                        Box(Modifier.padding(horizontal = 20.dp)) { FitControls(session) }
+                        if (inline) actions()
+                    }
+                }
+            } else {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, top = 6.dp, end = 20.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        FitPreview(session, sidePanel = false)
+                        HorizontalDivider(color = colors.outlineVariant)
+                        FitControls(session)
+                    }
+                    if (inline) actions()
+                }
+            }
+            if (!inline) {
+                HorizontalDivider(color = colors.outlineVariant)
+                actions()
+            }
+        }
+    }
+}

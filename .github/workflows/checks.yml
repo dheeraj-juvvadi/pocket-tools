@@ -1,0 +1,115 @@
+name: Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android unit tests and APKs
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            Android/**/*.gradle.kts
+            Android/gradle.properties
+            Android/gradle/wrapper/gradle-wrapper.properties
+          cache-path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || github.job != 'android' }}
+
+      - &android-sdk
+        name: Prepare SDK 37.0, build tools 36.0.0 and pinned yt-dlp
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.0' 'build-tools;36.0.0'
+          fi
+          ./scripts/fetch-extractor.sh
+
+      - name: Test both editions and assemble Lite debug and both unsigned R8 releases
+        working-directory: Android
+        run: |
+          ./gradlew --no-daemon --no-scan --console=plain --continue \
+            :app:testLiteDebugUnitTest :app:testFullDebugUnitTest \
+            :app:assembleLiteDebug :app:assembleLiteRelease :app:assembleFullRelease
+          python3 ../scripts/ci/check-tests.py app/build/test-results/testLiteDebugUnitTest
+          python3 ../scripts/ci/check-tests.py app/build/test-results/testFullDebugUnitTest
+
+      - name: Verify APK architectures, extractor and R8 outputs
+        working-directory: Android
+        run: python3 ../scripts/ci/check-apks.py
+
+      # Build and inspect packages on the runner. Only test reports are published.
+      - name: Upload JVM test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unit-tests
+          path: Android/app/build/reports/tests/
+          retention-days: 3
+          if-no-files-found: warn
+
+  emulator:
+    name: Android Lite device tests (API 35)
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *java
+      - *android-sdk
+
+      - name: Allow the runner group to access KVM
+        run: |
+          sudo chgrp "$(id -g)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Run the full Lite instrumentation suite
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-linux-hw-accel: false
+          disable-animations: true
+          emulator-options: >-
+            -accel on -no-window -gpu swiftshader -no-snapshot -no-audio
+            -no-boot-anim -camera-back none -no-metrics
+          working-directory: Android
+          script: ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest
+
+      - name: Require scanner and photo tests to have run
+        run: |
+          python3 scripts/ci/check-tests.py Android/app/build/outputs/androidTest-results/connected \
+            ScannerRoundTripTest PhotoFilesAndroidTest
+
+      - name: Upload device test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-device-tests
+          path: Android/app/build/reports/androidTests/connected/
+          retention-days: 3
+          if-no-files-found: warn
