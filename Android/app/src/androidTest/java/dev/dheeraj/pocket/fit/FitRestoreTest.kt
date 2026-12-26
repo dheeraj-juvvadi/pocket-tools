@@ -95,7 +95,7 @@ class FitRestoreTest {
         state.setContent {
             picker.Host {
                 PocketTheme(dark = true) {
-                    ExtraScreen(ExtraTools.PHOTO_COMPRESS, {}, ::onSaved, sources, initialLimitKB = 30)
+                    ExtraScreen(ExtraTools.PHOTO_COMPRESS, {}, ::onSaved, sources, setup = dev.dheeraj.pocket.UploadSetup(kb = 30))
                 }
             }
         }

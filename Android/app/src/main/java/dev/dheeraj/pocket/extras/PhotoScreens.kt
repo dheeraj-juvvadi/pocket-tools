@@ -57,9 +57,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.dheeraj.pocket.fit.FitDraft
+import dev.dheeraj.pocket.UploadSetup
 import dev.dheeraj.pocket.fit.LimitChooser
-import dev.dheeraj.pocket.fit.MAX_SET_KB
 import dev.dheeraj.pocket.fit.displayBytes
 import dev.dheeraj.pocket.fit.exactBytes
 import kotlinx.coroutines.Dispatchers
@@ -151,17 +150,18 @@ private fun photoStart(ready: Boolean, fact: String, session: ExtraSession, pick
 
 private enum class Shape(val label: String) { Original("Original"), Edge("Longest side"), Exact("Exact") }
 
-private class ShrinkState(initialLimitKB: Int?) : Closeable {
-    val fitting = initialLimitKB != null
+private class ShrinkState(setup: UploadSetup?) : Closeable {
+    val fitting = setup?.kb != null
     val photos = mutableStateListOf<PhotoSource>()
     var toLimit by mutableStateOf(fitting)
-    var together by mutableStateOf(false)
+    var together by mutableStateOf(setup?.together == true)
     var quality by mutableFloatStateOf(80f)
-    var limit by mutableStateOf(FitDraft(limit = (initialLimitKB ?: 200).toString(), maxKB = MAX_SET_KB))
-    var shape by mutableStateOf(Shape.Original)
+    var limit by mutableStateOf((setup ?: UploadSetup(kb = 200)).draft(batch = true).copy(exact = false))
+    var shape by mutableStateOf(if (setup?.exact == true) Shape.Exact else Shape.Original)
     var edge by mutableIntStateOf(2048)
-    var width by mutableStateOf("")
-    var height by mutableStateOf("")
+    var crop by mutableStateOf(setup?.crop == true)
+    var width by mutableStateOf(setup?.width?.toString().orEmpty())
+    var height by mutableStateOf(setup?.height?.toString().orEmpty())
     var format: PhotoFormat? by mutableStateOf(if (fitting) PhotoFormat.Jpeg else null)
     var strip by mutableStateOf(true)
 
@@ -179,7 +179,7 @@ private class ShrinkState(initialLimitKB: Int?) : Closeable {
                 val w = width.toIntOrNull() ?: return null
                 val h = height.toIntOrNull() ?: return null
                 if (w < 1 || h < 1 || w.toLong() * h > MAX_EXACT) return null
-                Resize.Exact(w, h)
+                Resize.Exact(w, h, crop)
             }
         }
         return PhotoOptions(rule, resize, format, keepDetails = !strip)
@@ -191,8 +191,8 @@ private class ShrinkState(initialLimitKB: Int?) : Closeable {
 }
 
 @Composable
-internal fun ShrinkPhotosScreen(entry: ExtraTool, session: ExtraSession, delivery: Delivery, onBack: () -> Unit, initialLimitKB: Int? = null) {
-    val state = session.state { ShrinkState(initialLimitKB) }
+internal fun ShrinkPhotosScreen(entry: ExtraTool, session: ExtraSession, delivery: Delivery, onBack: () -> Unit, setup: UploadSetup? = null) {
+    val state = session.state { ShrinkState(setup) }
     val app = LocalContext.current.applicationContext as Application
     val picker = rememberPhotoPicker(session, many = true) { uris ->
         session.load("Opening") { session.importPhotos(uris, this, readDetails = false, state.photos) }
@@ -265,7 +265,8 @@ private fun ShrinkSettings(state: ShrinkState, options: PhotoOptions?, app: Appl
             Estimate(state.photos.firstOrNull(), options, app)
         }
     }
-    Setting("Dimensions") {
+    val exact = options?.resize as? Resize.Exact
+    Setting("Dimensions", exact?.let { "${it.width} × ${it.height} px" }) {
         Segmented(Shape.entries.map { it to if (it == Shape.Original && state.toLimit) "Auto" else it.label }, state.shape, { state.shape = it })
         when (state.shape) {
             Shape.Original -> Unit
@@ -277,9 +278,14 @@ private fun ShrinkSettings(state: ShrinkState, options: PhotoOptions?, app: Appl
                     NumberField(state.width, { state.width = it }, "Width", "px", Modifier.weight(1f))
                     NumberField(state.height, { state.height = it }, "Height", "px", Modifier.weight(1f))
                 }
+                Segmented(listOf(false to "Fit inside", true to "Crop to fill"), state.crop, { state.crop = it })
                 val tooLarge = w != null && h != null && w * h > ShrinkState.MAX_EXACT
                 Text(
-                    if (tooLarge) "That's more than 24 megapixels. Use smaller numbers." else "Fills the shape and trims the edges evenly.",
+                    when {
+                        tooLarge -> "That's more than 24 megapixels. Use smaller numbers."
+                        state.crop -> "Fills the shape and trims the edges evenly."
+                        else -> "Keeps the full photo and adds white margins if needed."
+                    },
                     style = ExtraType.support, color = if (tooLarge) MaterialTheme.colorScheme.error else quiet,
                 )
             }

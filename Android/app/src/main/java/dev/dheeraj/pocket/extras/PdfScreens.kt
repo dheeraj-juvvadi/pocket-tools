@@ -573,23 +573,28 @@ internal fun LimitPicker(state: LimitState, options: List<Long>) {
     NumberField(state.custom, state::type, if (options.isEmpty()) "Limit" else "Another limit", "KB")
 }
 
-private class CompressState : Closeable {
+private class CompressState(private val initialKB: Int?) : Closeable {
     var source: PdfSource? by mutableStateOf(null)
         private set
-    var toLimit by mutableStateOf(false)
+    var toLimit by mutableStateOf(initialKB != null)
     var level by mutableStateOf(PdfLevel.Balanced)
     val limit = LimitState()
 
     /** Only limits this file is still over. */
     val limits get() = listOf(100_000L, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000).filter { it < (source?.size ?: 0) }
 
-    fun open(next: PdfSource) { source?.close(); source = next; limit.choose(limits.lastOrNull()) }
+    fun open(next: PdfSource) {
+        source?.close()
+        source = next
+        if (initialKB != null) limit.type(initialKB.toString()) else limit.choose(limits.lastOrNull())
+    }
     override fun close() { source?.close() }
 }
 
 @Composable
-internal fun CompressPdfScreen(entry: ExtraTool, session: ExtraSession, delivery: Delivery, onBack: () -> Unit) {
-    val state = session.state { CompressState() }
+internal fun CompressPdfScreen(entry: ExtraTool, session: ExtraSession, delivery: Delivery, onBack: () -> Unit,
+                              initialKB: Int? = null) {
+    val state = session.state { CompressState(initialKB) }
     val pick = singlePdfPicker(session, state::open)
     val source = state.source
     ToolStages(entry, session, delivery, onBack, pdfStart(source != null, "Shrinks the pictures inside. Text stays sharp.", session, pick)) {
@@ -628,7 +633,7 @@ internal fun CompressPdfScreen(entry: ExtraTool, session: ExtraSession, delivery
 }
 
 private fun ExtraSession.compress(source: PdfSource, limit: Long?, level: PdfLevel) = produce("Shrinking pictures") { folder ->
-    if (limit != null && source.size <= limit && !source.wasLocked) {
+    if (limit != null && source.size < limit && !source.wasLocked) {
         throw ToolException("This PDF is already ${Sizes.format(source.size)}, which is under your limit.")
     }
     val name = FileNames.stem(source.name) + " compressed.pdf"
@@ -644,13 +649,13 @@ private fun ExtraSession.compress(source: PdfSource, limit: Long?, level: PdfLev
             } else {
                 trial.delete()
             }
-            if (limit != null && best.length() <= limit) break
+            if (limit != null && best.length() < limit) break
         }
     }
     if (best.length() >= source.size * 97 / 100) {
         throw ToolException("Pocket couldn't make this PDF smaller. It has little or no picture data to shrink.")
     }
-    val note = if (limit != null && best.length() > limit) "${Sizes.format(limit)} isn't reachable without making pages unreadable. This is the smallest version." else null
+    val note = if (limit != null && best.length() >= limit) "${Sizes.format(limit)} isn't reachable without making pages unreadable. This is the smallest version." else null
     Output(listOf(OutputFile(best, name, PDF, count(source.pageCount, "page"))), source.size, note)
 }
 

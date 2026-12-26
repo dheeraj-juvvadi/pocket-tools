@@ -56,7 +56,7 @@ private data class Destination(
     val tool: String,
     val link: String? = null,
     val sources: List<String> = emptyList(),
-    val limitKB: Int? = null,
+    val setup: UploadSetup? = null,
     val depth: Int = 0,
     val key: String = UUID.randomUUID().toString()
 ) : Serializable
@@ -233,13 +233,20 @@ private fun PocketContent(store: PocketStore, incoming: Destination?, consumed: 
                             "desk" -> FileDesk(uris, returnToPrevious, pick, { operation, files ->
                                 push(Destination(operation, sources = files.map(Uri::toString)))
                             }, { push(Destination("download", it)) })
-                            "fit" -> if (uris.size > 1) {
+                            "fit" -> if (uris.size > 1 || (uris.isNotEmpty() && page.setup?.large == true)) {
                                 ExtraScreen(dev.dheeraj.pocket.extras.ExtraTools.PHOTO_COMPRESS,
-                                    returnToPrevious, save, uris, initialLimitKB = page.limitKB ?: 100)
-                            } else FitScreen(uris.firstOrNull(), returnToPrevious, save) { photos, kb ->
-                                replace(Destination("fit", limitKB = kb, sources = photos.map(Uri::toString)))
+                                    returnToPrevious, save, uris, setup = page.setup ?: UploadSetup(kb = 100))
+                            } else FitScreen(uris.firstOrNull(), returnToPrevious, save, page.setup) { photos, settings ->
+                                if (stack.last().key == page.key) {
+                                    val target = Destination("fit", setup = settings, depth = page.depth,
+                                        sources = photos.map(Uri::toString))
+                                    stack = ArrayList(stack.dropLast(1) + target)
+                                    state.removeState(page.key)
+                                }
                             }
-                            "tools" -> ToolsScreen(store, returnToPrevious, open)
+                            "tools" -> ToolsScreen(store, returnToPrevious) { match ->
+                                if (stack.last().key == page.key) push(Destination(match.tool.id, setup = match.setup))
+                            }
                             "settings" -> SettingsScreen(store, engine, returnToPrevious, open)
                             "library" -> Library(store, engine, records, returnToPrevious) { tool,uri -> go(tool,uri) }
                             "photo" -> PhotoScreen(returnToPrevious, save, uris.firstOrNull())
@@ -250,7 +257,7 @@ private fun PocketContent(store: PocketStore, incoming: Destination?, consumed: 
                             "text","palette" -> ImageLab(page.tool == "text", uris.firstOrNull(), returnToPrevious, save)
                             "video-trim","video-mute","video-frame","video-audio" ->
                                 VideoScreen(page.tool, returnToPrevious, save, uris.firstOrNull())
-                            else -> ExtraScreen(page.tool, returnToPrevious, save, uris, page.link)
+                            else -> ExtraScreen(page.tool, returnToPrevious, save, uris, page.link, page.setup)
                         }
                     }
                 }

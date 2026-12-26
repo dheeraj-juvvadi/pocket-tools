@@ -59,7 +59,7 @@ class FitScreenAndroidTest {
         }
         compose.setContent {
             PocketTheme(dark = together) {
-                ExtraScreen(ExtraTools.PHOTO_COMPRESS, {}, { _, _ -> }, sources, initialLimitKB = 100)
+                ExtraScreen(ExtraTools.PHOTO_COMPRESS, {}, { _, _ -> }, sources, setup = dev.dheeraj.pocket.UploadSetup(kb = 100))
             }
         }
         awaitText("Fit 3 photos")

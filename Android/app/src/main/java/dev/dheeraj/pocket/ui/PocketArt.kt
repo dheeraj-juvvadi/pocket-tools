@@ -10,6 +10,19 @@ import dev.dheeraj.pocket.R
 @Composable
 fun PocketArt(name: String, modifier: Modifier = Modifier) {
     val res = when (name) {
+        "blade" -> R.drawable.toy_blade
+        "waveform" -> R.drawable.toy_waveform
+        "still" -> R.drawable.toy_still
+        "silent" -> R.drawable.toy_silent
+        "folio" -> R.drawable.toy_folio
+        "separate" -> R.drawable.toy_separate
+        "itinerary" -> R.drawable.toy_itinerary
+        "clamp" -> R.drawable.toy_clamp
+        "pdfphoto" -> R.drawable.toy_pdfphoto
+        "booklock" -> R.drawable.toy_booklock
+        "photosize" -> R.drawable.toy_photosize
+        "noinfo" -> R.drawable.toy_noinfo
+        "readcode" -> R.drawable.toy_readcode
         "pip" -> R.drawable.toy_pip
         "cherry" -> R.drawable.toy_cherry
         "iris" -> R.drawable.toy_iris

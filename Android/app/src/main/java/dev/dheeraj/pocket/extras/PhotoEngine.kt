@@ -35,8 +35,8 @@ internal sealed interface SizeRule {
 internal sealed interface Resize {
     data object Original : Resize
     data class LongEdge(val pixels: Int) : Resize
-    /** Fills the exact shape and trims what doesn't fit, evenly from both sides. */
-    data class Exact(val width: Int, val height: Int) : Resize
+    /** Keep every edge on a white canvas unless the user explicitly wants the crop. */
+    data class Exact(val width: Int, val height: Int, val crop: Boolean = false) : Resize
 }
 
 internal data class PhotoOptions(
@@ -179,7 +179,7 @@ internal object PhotoEngine {
     private fun shaped(source: File, resize: Resize, budget: Long): Bitmap = when (resize) {
         Resize.Original -> decode(source, budget) { it }
         is Resize.LongEdge -> decode(source, budget) { fitted(it, resize.pixels) }
-        is Resize.Exact -> {
+        is Resize.Exact -> if (!resize.crop) fitInside(source, resize, budget) else {
             val cover = decode(source, budget) { size ->
                 val scale = max(resize.width / size.width.toDouble(), resize.height / size.height.toDouble())
                 if (scale >= 1) size
@@ -202,6 +202,26 @@ internal object PhotoEngine {
             )
             cover.recycle()
             result
+        }
+    }
+
+    private fun fitInside(source: File, target: Resize.Exact, budget: Long): Bitmap {
+        val image = decode(source, budget) { size ->
+            val scale = minOf(1.0, target.width.toDouble() / size.width, target.height.toDouble() / size.height)
+            Size(max(1, (size.width * scale).roundToInt()), max(1, (size.height * scale).roundToInt()))
+        }
+        try {
+            val scale = minOf(target.width.toFloat() / image.width, target.height.toFloat() / image.height)
+            val x = (target.width - image.width * scale) / 2f
+            val y = (target.height - image.height * scale) / 2f
+            val result = Bitmap.createBitmap(target.width, target.height, Bitmap.Config.ARGB_8888)
+            with(Canvas(result)) {
+                drawColor(Color.WHITE)
+                drawBitmap(image, null, RectF(x, y, target.width - x, target.height - y), Paint(Paint.FILTER_BITMAP_FLAG))
+            }
+            return result
+        } finally {
+            image.recycle()
         }
     }
 

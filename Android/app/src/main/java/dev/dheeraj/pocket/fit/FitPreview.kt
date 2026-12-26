@@ -211,9 +211,12 @@ internal fun FitPreview(session: FitSession, sidePanel: Boolean) {
             }
         }
         val fileSize = input.originalBytes?.let { displayBytes(it) + "   ·   " }.orEmpty()
-        Text(input.photo.name, style = MaterialTheme.typography.titleSmall,
+        val stem = input.photo.name.substringBeforeLast('.')
+        val numbered = stem.length >= 7 && stem.all(Char::isDigit)
+        Text(if (numbered) "Original photo" else input.photo.name, style = MaterialTheme.typography.titleSmall,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
-        Text("Original   ·   $fileSize${input.photo.size.label} px", style = MaterialTheme.typography.bodyMedium,
+        val prefix = if (numbered) "" else "Original   ·   "
+        Text("$prefix$fileSize${input.photo.size.label} px", style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant)
     }
 }

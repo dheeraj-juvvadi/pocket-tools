@@ -58,64 +58,99 @@ internal fun ActionLine(title: String, icon: ImageVector, action: () -> Unit) {
 }
 
 @Composable
-fun ToolsScreen(store: PocketStore, back: () -> Unit, open: (String) -> Unit) {
+internal fun ToolsScreen(store: PocketStore, back: () -> Unit, open: (ToolMatch) -> Unit) {
     val c = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
     var search by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("All") }
-    val touch = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val tools = remember(search, category) {
-        ToolCatalog.all.filter { (category == "All" || it.group == category) && it.matches(search) }
+    val tools = remember(search, category) { ToolSearch.find(search, category) }
+    val listing = androidx.compose.foundation.lazy.rememberLazyListState()
+    val hint = when (category) {
+        "Documents" -> "Try “PDF under 1 MB”"
+        "Video" -> "Try “Remove audio”"
+        "QR codes" -> "Try “Scan a screenshot”"
+        else -> "Try “Photo under 75 KB”"
     }
     Column(Modifier.fillMaxSize()) {
-        Header("All tools", back)
+        Header("All tools", back) {
+            Text(tools.size.toString(), color = c.onSurfaceVariant, style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(end = 12.dp))
+        }
         TextField(search, { search = it.take(100) }, singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); if (tools.size == 1) open(tools[0].id) }),
-            placeholder = { Text("Search tools") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            keyboardActions = KeyboardActions(onSearch = {
+                focus.clearFocus()
+                if (tools.size == 1) open(tools.first())
+            }),
+            placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
             trailingIcon = { if (search.isNotEmpty()) IconButton({ search = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
             shape = RoundedCornerShape(17.dp),
             colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                 focusedContainerColor = c.surfaceContainer, unfocusedContainerColor = c.surfaceContainer),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp))
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                .semantics { contentDescription = "Search tools" })
         FilterStrip(listOf("All") + ToolCatalog.groups, category) { category = it }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+        LaunchedEffect(search, category) { if (listing.firstVisibleItemIndex > 0) listing.scrollToItem(0) }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listing,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)) {
             if (tools.isEmpty()) item {
-                Text("No matching tools", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 22.dp))
-                TextButton({ category = "All"; search = "" }) { Text("Clear filters") }
+                Text(if (category == "All") "No matching tools" else "No matches in $category",
+                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 22.dp))
+                if (category != "All") TextButton({ category = "All" }) { Text("Search all tools") }
+                else TextButton({ search = "" }) { Text("Clear search") }
             }
-            for (group in ToolCatalog.groups) {
-                val entries = tools.filter { it.group == group }
-                if (entries.isNotEmpty()) {
-                    item(key = group) {
-                        Text(group, style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
-                    }
-                    items(entries, key = { it.id }) { tool ->
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .clickable { open(tool.id) }.heightIn(min = 68.dp).padding(vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(tool.icon, null, tint = c.onSurfaceVariant, modifier = Modifier.size(24.dp))
-                            Column(Modifier.padding(start = 15.dp, end = 4.dp).weight(1f)) {
-                                Text(tool.title, style = MaterialTheme.typography.titleSmall)
-                                Text(tool.summary, color = c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
-                            }
-                            val pinned = tool.id in store.pinned
-                            IconButton({
-                                store.togglePin(tool.id)
-                                touch.performHapticFeedback(if (pinned) androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff
-                                    else androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOn)
-                            }) {
-                                Icon(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                    if (pinned) "Unpin " + tool.title else "Pin " + tool.title,
-                                    Modifier.size(18.dp), tint = if (pinned) c.primary else c.outline)
-                            }
-                        }
-                    }
-                    item { HorizontalDivider(Modifier.padding(top = 10.dp), color = c.outlineVariant) }
+            val groups = if (search.isNotBlank()) listOf("Results") else ToolCatalog.groups
+            for (group in groups) {
+                val entries = if (search.isNotBlank()) tools else tools.filter { it.tool.group == group }
+                if (entries.isEmpty()) continue
+                item(key = group) {
+                    Text(group, style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(top = 14.dp, bottom = 7.dp))
                 }
+                items(entries, key = { it.tool.id }) { match ->
+                    ToolRow(match, store, open)
+                }
+                if (search.isBlank()) item { HorizontalDivider(Modifier.padding(top = 10.dp), color = c.outlineVariant) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolRow(match: ToolMatch, store: PocketStore, open: (ToolMatch) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val touch = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val focus = LocalFocusManager.current
+    val tool = match.tool
+    val setup = match.setup
+    val shape = RoundedCornerShape(17.dp)
+    Row(Modifier.fillMaxWidth().clip(shape)
+        .then(if (setup != null) Modifier.background(c.surfaceContainer) else Modifier)
+        .clickable(role = Role.Button) { focus.clearFocus(); open(match) }
+        .heightIn(min = if (setup != null) 88.dp else 72.dp)
+        .padding(start = if (setup != null) 10.dp else 0.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        PocketArt(tool.art, Modifier.size(if (setup != null) 60.dp else 46.dp))
+        Column(Modifier.padding(start = 12.dp, end = 2.dp).weight(1f)) {
+            Text(tool.title, style = MaterialTheme.typography.titleSmall)
+            Text(setup?.summary ?: tool.summary, color = if (setup != null) c.primary else c.onSurfaceVariant,
+                style = if (setup != null) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodySmall,
+                maxLines = if (setup != null) 3 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+        }
+        if (setup != null) {
+            Icon(Icons.Outlined.ArrowOutward, null, Modifier.padding(end = 16.dp).size(20.dp), tint = c.primary)
+        } else {
+            val pinned = tool.id in store.pinned
+            IconButton({
+                store.togglePin(tool.id)
+                touch.performHapticFeedback(if (pinned) androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff
+                    else androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOn)
+            }) {
+                Icon(if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                    if (pinned) "Unpin " + tool.title else "Pin " + tool.title,
+                    Modifier.size(18.dp), tint = if (pinned) c.primary else c.outline)
             }
         }
     }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.dheeraj.pocket.UploadSetup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,8 +51,12 @@ internal class FitSession(app: Application) : AndroidViewModel(app) {
 
     fun bookmark(): Bundle = fitBookmark(input?.photo?.uri ?: opening, draft, pending)
 
-    fun restore(before: Bundle, initial: Uri?) {
-        if (started || !before.containsKey("limit")) return
+    fun restore(before: Bundle, initial: Uri?, setup: UploadSetup?) {
+        if (started) return
+        if (!before.containsKey("limit")) {
+            if (setup != null) draft = setup.draft()
+            return
+        }
         started = true
         initialUri = initial
         draft = before.fitDraft()

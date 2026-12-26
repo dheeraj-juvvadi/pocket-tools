@@ -81,6 +81,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.dheeraj.pocket.UploadSetup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,9 +93,9 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun ExtraScreen(tool: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
-                sources: List<Uri> = emptyList(), link: String? = null, initialLimitKB: Int? = null) {
+                sources: List<Uri> = emptyList(), link: String? = null, setup: UploadSetup? = null) {
     val found = ExtraTools.find(tool)
-    val entry = if (initialLimitKB != null && tool == ExtraTools.PHOTO_COMPRESS) found?.copy(title = "Fit to size") else found
+    val entry = if (setup?.kb != null && tool == ExtraTools.PHOTO_COMPRESS) found?.copy(title = "Fit to size") else found
     if (entry == null) {
         ToolFrame("Tool not found", onBack, rail = { Actions { PrimaryButton("Go back", onBack) } }) {
             Box(Modifier.padding(horizontal = Gutter)) { Problem("This version of Pocket doesn't have that tool.") }
@@ -120,11 +121,11 @@ fun ExtraScreen(tool: String, onBack: () -> Unit, onSaved: (Uri, String) -> Unit
         ExtraTools.PDF_SIGN -> SignatureScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_SPLIT -> SplitScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_ORGANIZE -> OrganizeScreen(entry, session, delivery, onBack)
-        ExtraTools.PDF_COMPRESS -> CompressPdfScreen(entry, session, delivery, onBack)
+        ExtraTools.PDF_COMPRESS -> CompressPdfScreen(entry, session, delivery, onBack, setup?.kb)
         ExtraTools.PDF_TO_IMAGES -> PdfToImagesScreen(entry, session, delivery, onBack)
         ExtraTools.IMAGES_TO_PDF -> ImagesToPdfScreen(entry, session, delivery, onBack)
         ExtraTools.PDF_PASSWORD -> PdfPasswordScreen(entry, session, delivery, onBack)
-        ExtraTools.PHOTO_COMPRESS -> ShrinkPhotosScreen(entry, session, delivery, onBack, initialLimitKB)
+        ExtraTools.PHOTO_COMPRESS -> ShrinkPhotosScreen(entry, session, delivery, onBack, setup)
         ExtraTools.STITCH -> StitchScreen(entry, session, delivery, onBack)
         ExtraTools.REDACT -> RedactScreen(entry, session, delivery, onBack)
         ExtraTools.PHOTO_CLEAN -> CleanPhotosScreen(entry, session, delivery, onBack)

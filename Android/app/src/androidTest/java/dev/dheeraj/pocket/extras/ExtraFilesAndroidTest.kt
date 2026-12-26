@@ -37,6 +37,34 @@ class ExtraFilesAndroidTest {
 
     @After fun clear() { folder.deleteRecursively() }
 
+    @Test fun exactCopiesRespectWholeImageAndCropSettings() {
+        val source = File(folder, "wide.png")
+        val image = Bitmap.createBitmap(800, 200, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.BLUE)
+        android.graphics.Canvas(image).drawRect(0f, 0f, 150f, 200f, android.graphics.Paint().apply { color = Color.RED })
+        source.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        image.recycle()
+        for (crop in listOf(false, true)) {
+            val target = File(folder, "shape-$crop.jpg")
+            val plan = PhotoOptions(SizeRule.Under(20_000), Resize.Exact(300, 400, crop), PhotoFormat.Jpeg, false)
+            PhotoEngine.process(source, plan, target, 2_000_000L) {}
+            val decoded = android.graphics.BitmapFactory.decodeFile(target.path)
+            assertEquals(300, decoded.width)
+            assertEquals(400, decoded.height)
+            assertTrue(target.length() in 1 until 20_000L)
+            assertTrue(Color.blue(decoded.getPixel(158, 211)) > 245)
+            val corner = decoded.getPixel(18, 10)
+            if (crop) {
+                assertTrue(Color.red(corner) < 20)
+                assertTrue(Color.blue(decoded.getPixel(22, 196)) > 235)
+            } else {
+                assertTrue(Color.red(corner) > 240 && Color.green(corner) > 240)
+                assertTrue(Color.red(decoded.getPixel(22, 196)) > 235)
+            }
+            decoded.recycle()
+        }
+    }
+
     @Test fun redactionIsAnOpaqueLosslessBitmapWithoutSourceMetadata() {
         val source = File(folder,"source.png")
         val target = File(folder,"covered.png")

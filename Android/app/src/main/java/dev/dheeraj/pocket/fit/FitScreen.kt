@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.dheeraj.pocket.UploadSetup
 import dev.dheeraj.pocket.ui.Header
 import dev.dheeraj.pocket.ui.PocketArt
 import dev.dheeraj.pocket.ui.ToolButton
@@ -69,12 +70,12 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
-              onSeveral: ((List<Uri>, Int) -> Unit)? = null) {
+              setup: UploadSetup? = null, onSeveral: ((List<Uri>, UploadSetup) -> Unit)? = null) {
     val session: FitSession = viewModel()
     val scope = rememberCoroutineScope()
     val before = rememberSaveable(saver = Saver(save = { _: Bundle -> session.bookmark() }, restore = { it })) { Bundle() }
     DisposableEffect(session, initial) {
-        session.restore(before, initial)
+        session.restore(before, initial, setup)
         onDispose { }
     }
     val context = LocalContext.current
@@ -86,9 +87,16 @@ fun FitScreen(initial: Uri?, onBack: () -> Unit, onSaved: (Uri, String) -> Unit,
         val photos = result.distinct()
         when {
             photos.isEmpty() -> Unit
-            photos.size == 1 -> session.open(photos.first())
+            photos.size == 1 && setup?.large != true -> session.open(photos.first())
             photos.size > 100 -> session.notice = "Choose up to 100 photos."
-            onSeveral != null -> onSeveral(photos, session.draft.kb ?: 100)
+            onSeveral != null -> {
+                val draft = session.draft
+                val choice = if (setup?.large == true) setup else UploadSetup(
+                    draft.kb ?: 100, draft.mb, setup?.together == true,
+                    draft.w.takeIf { draft.exact }, draft.h.takeIf { draft.exact }, draft.framing == Framing.Crop,
+                )
+                onSeveral(photos, choice)
+            }
             else -> session.notice = "Choose one photo."
         }
     }
