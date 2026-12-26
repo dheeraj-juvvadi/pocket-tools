@@ -130,12 +130,14 @@ internal object ToolSearch {
 
     fun find(input: String, category: String = "All"): List<ToolMatch> {
         val text = input.lowercase().trim().take(100)
+        if (text.isBlank()) {
+            return ToolCatalog.all.filter { category == "All" || it.group == category }.map { ToolMatch(it) }
+        }
         val terms = tokens(text)
         val upload = parse(text, terms)
         val target = if (category == "Documents" && upload?.kb != null &&
             terms.none { it in setOf("photo","jpg","png","video") }) ExtraTools.PDF_COMPRESS else direct(terms, upload)
         val candidates = entries.filter { category == "All" || it.tool.group == category }
-        if (text.isBlank()) return candidates.map { ToolMatch(it.tool) }
         if (terms.isEmpty()) return candidates.filter { it.tool.matches(text) }.map { ToolMatch(it.tool) }
         return candidates.mapNotNull { entry ->
             val tool = entry.tool

@@ -72,6 +72,10 @@ fun Home(
     val quick = remember(store.pinned) {
         (store.pinned + listOf("download", "scan", "photo", "fit")).distinct().mapNotNull(ToolCatalog::find).take(4)
     }
+    LaunchedEffect(store.art) {
+        // Start with the visible rows the user will see on the next screen.
+        store.art.warmTools(6)
+    }
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
     BoxWithConstraints(Modifier.fillMaxSize()) {

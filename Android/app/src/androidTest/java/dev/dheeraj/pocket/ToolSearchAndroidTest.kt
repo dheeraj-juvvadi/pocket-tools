@@ -36,6 +36,19 @@ import org.junit.runner.RunWith
 class ToolSearchAndroidTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun toolPicturesReuseOneDecodedPreviewAndRespectTheCacheBudget() = kotlinx.coroutines.runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val art = dev.dheeraj.pocket.ui.ToolArt(app.resources)
+        art.warmTools(ToolCatalog.all.size)
+        val first = art.load("video")
+        val second = art.load("video")
+        assertTrue(first === second)
+        assertTrue(first.width in 64..144)
+        assertEquals(first.height,first.width)
+        assertTrue(art.bytes in 1..(1024 * 1024))
+        assertTrue(!first.isRecycled)
+    }
+
     @Test fun photoSearchAppliesAllSettingsAndKeepsTheContentsOfWidePhotos() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
         val id = "Search-" + System.nanoTime()

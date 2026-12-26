@@ -13,6 +13,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.dheeraj.pocket.download.engine.DownloadRecord
 import dev.dheeraj.pocket.download.engine.DownloadState
+import dev.dheeraj.pocket.ui.ToolArt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -92,6 +93,8 @@ class PocketStore(application: Application) : AndroidViewModel(application) {
         private set
     var files by mutableStateOf(readIndex(preferences.getString("files", "[]") ?: "[]"))
         private set
+
+    internal val art = ToolArt(application.resources)
 
     fun setTheme(value: Look) {
         look = value

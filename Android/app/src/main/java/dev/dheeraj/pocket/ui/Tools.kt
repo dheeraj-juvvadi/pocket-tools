@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -76,21 +77,29 @@ internal fun ToolsScreen(store: PocketStore, back: () -> Unit, open: (ToolMatch)
             Text(tools.size.toString(), color = c.onSurfaceVariant, style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(end = 12.dp))
         }
-        TextField(search, { search = it.take(100) }, singleLine = true,
+        BasicTextField(search, { search = it.take(100) }, singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.onSurface),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(c.primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = {
                 focus.clearFocus()
                 if (tools.size == 1) open(tools.first())
             }),
-            placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            leadingIcon = { Icon(Icons.Outlined.Search, null) },
-            trailingIcon = { if (search.isNotEmpty()) IconButton({ search = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
-            shape = RoundedCornerShape(17.dp),
-            colors = TextFieldDefaults.colors(focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                focusedContainerColor = c.surfaceContainer, unfocusedContainerColor = c.surfaceContainer),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
-                .semantics { contentDescription = "Search tools" })
+                .background(c.surfaceContainer, RoundedCornerShape(17.dp))
+                .semantics { contentDescription = "Search tools" },
+            decorationBox = { input ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Search, null, Modifier.padding(horizontal = 12.dp), tint = c.onSurfaceVariant)
+                    Box(Modifier.weight(1f).padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                        if (search.isEmpty()) Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                        input()
+                    }
+                    if (search.isNotEmpty()) IconButton({ search = "" }) { Icon(Icons.Outlined.Close, "Clear") }
+                    else Spacer(Modifier.width(12.dp))
+                }
+            })
         FilterStrip(listOf("All") + ToolCatalog.groups, category) { category = it }
         LaunchedEffect(search, category) { if (listing.firstVisibleItemIndex > 0) listing.scrollToItem(0) }
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listing,
@@ -105,11 +114,11 @@ internal fun ToolsScreen(store: PocketStore, back: () -> Unit, open: (ToolMatch)
             for (group in groups) {
                 val entries = if (search.isNotBlank()) tools else tools.filter { it.tool.group == group }
                 if (entries.isEmpty()) continue
-                item(key = group) {
+                item(key = group, contentType = "section") {
                     Text(group, style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.padding(top = 14.dp, bottom = 7.dp))
                 }
-                items(entries, key = { it.tool.id }) { match ->
+                items(entries, key = { it.tool.id }, contentType = { "tool" }) { match ->
                     ToolRow(match, store, open)
                 }
                 if (search.isBlank()) item { HorizontalDivider(Modifier.padding(top = 10.dp), color = c.outlineVariant) }
@@ -132,7 +141,7 @@ private fun ToolRow(match: ToolMatch, store: PocketStore, open: (ToolMatch) -> U
         .heightIn(min = if (setup != null) 88.dp else 72.dp)
         .padding(start = if (setup != null) 10.dp else 0.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        PocketArt(tool.art, Modifier.size(if (setup != null) 60.dp else 46.dp))
+        ToolPicture(store.art, tool.art, Modifier.size(if (setup != null) 60.dp else 46.dp))
         Column(Modifier.padding(start = 12.dp, end = 2.dp).weight(1f)) {
             Text(tool.title, style = MaterialTheme.typography.titleSmall)
             Text(setup?.summary ?: tool.summary, color = if (setup != null) c.primary else c.onSurfaceVariant,
