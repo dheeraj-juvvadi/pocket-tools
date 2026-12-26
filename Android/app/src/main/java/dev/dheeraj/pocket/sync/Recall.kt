@@ -103,7 +103,7 @@ internal class RecallQuery(
             return punctuation.replace(marks.replace(commas.replace(decomposed,""),"")," ").trim()
         }
         // Quoting each single normalized token keeps FTS operators out of the user's input.
-        private fun term(word: String) = "\"" + word + "*\""
+        fun term(word: String) = "\"" + word + "*\""
 
         /** Permit one substitution, insertion, deletion or adjacent transposition. */
         fun oneEdit(a: String,b: String): Boolean {
@@ -142,6 +142,45 @@ internal data class RecallDetail(val match: RecallMatch, val body: String, val r
 
 internal object RecallIndex {
     const val MAX_PAGE = 1_048_576
+
+    // Older Sift versions treated an avatar or album cover as a portrait. Keep
+    // the original OCR and revision until Sift sends a more specific topic.
+    private val faceTags = listOf("person","people","portrait","portraits","human","face","faces","head","selfie")
+    private val faceTerm = Regex("""(?i)(?<![\p{L}\p{N}])(${faceTags.joinToString("|")})(?![\p{L}\p{N}])""")
+    private data class Labels(val title: String, val topic: String, val terms: String) {
+        fun forScreen(): Labels {
+            val group = if (topic.trim().equals("People",true)) "Screenshots" else topic
+            val heading = if (title.trim().lowercase(Locale.ROOT) in faceTags) group else title
+            return Labels(heading,group,faceTerm.replace(terms,""))
+        }
+    }
+
+    /** Runs once in the ledger upgrade transaction. Only read label fields from
+     * matching FTS rows, and close each cursor before updating the same index. */
+    fun repairScreenLabels(db: SQLiteDatabase) {
+        val expression = "topic:people OR " + faceTags.joinToString(" OR ") { "title:$it OR terms:$it" }
+        var last = 0L
+        while (true) {
+            val batch = db.rawQuery("""SELECT w.docid,w.title,c.topic,w.terms FROM capture_words w
+                CROSS JOIN capture_index c ON c.id=w.docid
+                WHERE capture_words MATCH ? AND w.docid>CAST(? AS INTEGER) AND c.kind='screenshot'
+                ORDER BY w.docid LIMIT 128""",arrayOf(expression,last.toString())).use { rows ->
+                buildList {
+                    while (rows.moveToNext()) add(rows.getLong(0) to Labels(rows.getString(1),rows.getString(2),rows.getString(3)))
+                }
+            }
+            if (batch.isEmpty()) return
+            for ((id,old) in batch) {
+                val clean = old.forScreen()
+                if (clean == old) continue
+                if (clean.topic != old.topic) db.execSQL("UPDATE capture_index SET topic=? WHERE id=?",arrayOf<Any>(clean.topic,id))
+                db.execSQL("UPDATE capture_words SET title=?,topic=?,terms=? WHERE docid=?",
+                    arrayOf<Any>(clean.title,clean.topic,clean.terms,id))
+            }
+            last = batch.last().first
+        }
+    }
+
     fun create(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS capture_index(
             id INTEGER PRIMARY KEY, pin TEXT NOT NULL, hash TEXT NOT NULL, revision INTEGER NOT NULL, created INTEGER NOT NULL,
@@ -179,13 +218,13 @@ internal object RecallIndex {
                 val previous = db.rawQuery("SELECT revision FROM capture_index WHERE pin=? AND hash=?",args)
                     .use { if (it.moveToFirst()) it.getLong(0) else 0L }
                 if (previous >= version) continue
-                val title = row.getString("title").take(160).replace('\n',' ')
-                val topic = row.getString("topic").take(50)
                 val kind = row.getString("kind")
                 val body = row.getString("body").take(24_000)
                 val terms = row.getJSONArray("terms")
                 val clips = row.getJSONArray("clips")
                 val tags = (0 until minOf(30,terms.length())).joinToString(" ") { terms.getString(it).take(150) }
+                val labels = Labels(row.getString("title").take(160).replace('\n',' '),row.getString("topic").take(50),tags)
+                val (title,topic,words) = if (kind=="screenshot") labels.forScreen() else labels
                 val stamp = row.getLong("date")
                 require(stamp in 0 until 4_102_444_800_000L && kind in listOf("screenshot","photo","video") && clips.length()<=32)
                 db.delete("capture_index","pin=? AND hash=?",args)
@@ -193,7 +232,7 @@ internal object RecallIndex {
                     VALUES(?,?,?,?,?,?,?,?)""",arrayOf<Any>(pin,hash,version,stamp,topic,kind,if (row.getBoolean("starred")) 1 else 0,clips.toString()))
                 val id = db.rawQuery("SELECT last_insert_rowid()",null).use { it.moveToFirst(); it.getLong(0) }
                 val compactNumbers = Regex("""\d[\d,]{2,}\d""").findAll(body).take(50).map { it.value.replace(",","") }.joinToString(" ")
-                val additional = listOf(tags,kind,row.getString("colour").take(36),compactNumbers).joinToString(" ")
+                val additional = listOf(words,kind,row.getString("colour").take(36),compactNumbers).joinToString(" ")
                 db.execSQL("INSERT INTO capture_words(docid,title,topic,terms,body) VALUES(?,?,?,?,?)",
                     arrayOf<Any>(id,title,topic,additional,body))
                 added++

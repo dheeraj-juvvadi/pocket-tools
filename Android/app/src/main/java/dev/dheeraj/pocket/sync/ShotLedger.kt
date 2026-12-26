@@ -7,7 +7,7 @@ import android.net.Uri
 import dev.dheeraj.pocket.PocketFile
 
 /** Receipts, not a filesystem mirror. Removing one copy must not remove or recreate the other. */
-internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 10) {
+internal class ShotLedger(context: Context, name: String = "sift-receipts.db") : SQLiteOpenHelper(context, name, null, 11) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE stamps(uri TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL, hash TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE receipts(pin TEXT NOT NULL, hash TEXT NOT NULL, direction INTEGER NOT NULL,
@@ -16,10 +16,21 @@ internal class ShotLedger(context: Context, name: String = "sift-receipts.db") :
         addQueue(db)
         RecallIndex.create(db)
         MediaCatalog.create(db)
+        addCaptureLinks(db)
     }
 
     private fun addQueue(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS outbox(pin TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(pin,hash))")
+    }
+
+    private fun addCaptureLinks(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS live_origin_uri ON media_origins(uri,size) WHERE gone=0")
+        // Reconciliation replaces a withdrawn origin with a tombstone. Forget
+        // its digest before the old URI disappears, even if it is later reused
+        // by another file of the same size. A live metadata reissue keeps it.
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS retire_origin_stamp BEFORE INSERT ON media_origins
+            WHEN NEW.gone=1 BEGIN DELETE FROM stamps WHERE uri=(
+                SELECT uri FROM media_origins WHERE id=NEW.id AND gone=0); END""")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
@@ -43,6 +54,14 @@ internal class ShotLedger(context: Context, name: String = "sift-receipts.db") :
                 PhotoPlan.install(db)
             }
             if (old < 10) MediaCatalog.installGallery(db)
+        }
+        if (old < 11) {
+            val tables = db.rawQuery("""SELECT name FROM sqlite_master WHERE type='table'
+                AND name IN ('media_origins','stamps','capture_index','capture_words')""",null).use { rows ->
+                buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+            }
+            if ("media_origins" in tables && "stamps" in tables) addCaptureLinks(db)
+            if ("capture_index" in tables && "capture_words" in tables) RecallIndex.repairScreenLabels(db)
         }
     }
     fun clearIndex(pin: String) {

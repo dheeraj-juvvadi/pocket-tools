@@ -34,6 +34,7 @@ jobs:
             Android/**/*.gradle.kts
             Android/gradle.properties
             Android/gradle/wrapper/gradle-wrapper.properties
+            scripts/ci/device-build.sh
           cache-path: |
             ~/.gradle/wrapper/dists
             ~/.gradle/caches/modules-2
@@ -52,6 +53,11 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.0' 'build-tools;36.0.0'
           fi
           ./scripts/fetch-extractor.sh
+
+      # Include instrumentation dependencies in the shared Gradle cache.
+      - &assemble-tests
+        name: Build the test APK before starting an emulator
+        run: bash scripts/ci/device-build.sh
 
       - name: Test both editions and assemble Lite debug and both unsigned R8 releases
         working-directory: Android
@@ -85,6 +91,7 @@ jobs:
       - *checkout
       - *java
       - *android-sdk
+      - *assemble-tests
 
       - name: Allow the runner group to access KVM
         run: |
@@ -101,7 +108,7 @@ jobs:
           disable-linux-hw-accel: false
           disable-animations: true
           emulator-options: >-
-            -accel on -no-window -gpu swiftshader -no-snapshot -no-audio
+            -accel on -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -no-audio
             -no-boot-anim -camera-back none -no-metrics
           working-directory: Android
           script: ./gradlew --no-daemon --no-scan --console=plain :app:connectedLiteDebugAndroidTest
@@ -113,7 +120,7 @@ jobs:
             VideoRoundTripTest VideoRestoreTest ExtraFilesAndroidTest ScreenshotSyncAndroidTest \
             RecallIndexAndroidTest MediaCatalogAndroidTest CameraPermissionTest AgendaPlaybackTest \
             PhotoDeliveryAndroidTest ScreenshotLimitAndroidTest LegacyReceiptAndroidTest PhoneDigestAndroidTest PhotoSaveAndroidTest \
-            MediaPagingAndroidTest
+            MediaPagingAndroidTest GalleryRenderingAndroidTest
 
       - name: Upload device test reports
         if: ${{ !cancelled() }}
@@ -133,6 +140,7 @@ jobs:
       - *checkout
       - *java
       - *android-sdk
+      - *assemble-tests
       - name: Allow the runner group to access KVM
         run: |
           sudo chgrp "$(id -g)" /dev/kvm

@@ -148,7 +148,38 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
 
         private val filler=setOf("maybe","something","remember","like","think","picture","pictures","pics",
             "please","around","looking","some","had","image","images","whichever","one","either")
-        fun build(filter: RecallQuery,mac: Boolean,video: Boolean?,slot: String,
+
+        /** Start with matching documents, then look up a live phone row by its
+         * stamped content. Keep the pairing's text out of the shared local FTS. */
+        fun captureHits(word: String,pin: String,args: MutableList<String>,ranked: Boolean): String {
+            val score = if (ranked) {
+                args += word
+                args += word
+                """,CASE WHEN c.topic=? COLLATE NOCASE THEN 18
+                    WHEN capture_words.title=? COLLATE NOCASE THEN 16 ELSE 12 END AS weight"""
+            } else ""
+            args += RecallQuery.term(word)
+            args += pin
+            return """SELECT o.seq AS hit$score FROM capture_words
+                CROSS JOIN capture_index c ON c.id=capture_words.docid
+                CROSS JOIN stamps s ON s.hash=c.hash
+                CROSS JOIN media_origins o ON o.uri=s.uri AND o.size=s.bytes AND o.gone=0
+                WHERE capture_words MATCH ? AND c.pin=? AND s.bytes>0
+                AND o.kind=CASE WHEN c.kind='video' THEN 'video' ELSE 'photo' END"""
+        }
+
+        fun screenshotFilter(mac: Boolean,pin: String?,args: MutableList<String>): String {
+            if (mac) return " AND shot=1"
+            val name = "lower(name) LIKE 'screenshot%'"
+            if (pin.isNullOrBlank()) return " AND $name"
+            args += pin
+            return """ AND ($name OR EXISTS(SELECT 1 FROM stamps s
+                CROSS JOIN capture_index c ON c.hash=s.hash AND c.pin=?
+                WHERE s.uri=media_origins.uri AND s.bytes=media_origins.size AND s.bytes>0
+                AND media_origins.kind='photo' AND c.kind='screenshot'))"""
+        }
+
+        fun build(filter: RecallQuery,mac: Boolean,video: Boolean?,slot: String,pin: String?,
                   hints: PhotoHints,cloud: PhotoAnswer): PhotoPlan? {
             val words=filter.words.filter { it !in filler && it.length in 1..48 }.take(9)
             if (words.isEmpty() && cloud.matches.isEmpty()) return null
@@ -162,11 +193,12 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
                 val tokens=keys.map(RecallQuery::fold).filter { it.isNotBlank() && ' ' !in it }.distinct()
                 if (tokens.isEmpty()) return
                 votes+="SELECT docid AS hit,"+points+" AS weight FROM "+fts+" WHERE "+fts+" MATCH ?"
-                args+=tokens.joinToString(" OR ") { "\""+it+"*\"" }
+                args+=tokens.joinToString(" OR ",transform=RecallQuery::term)
             }
             for (word in words) {
                 include(listOf(word),12)
                 include(hints.alternatives(word),4)
+                if (!mac && !pin.isNullOrBlank()) votes+=captureHits(word,pin,args,ranked=true)
             }
             include(cloud.terms,3)
             if (cloud.matches.isNotEmpty()) {
@@ -177,15 +209,17 @@ internal data class PhotoPlan(val from: String, val args: List<String>) {
                 if (mac) args+=slot
             }
             if (votes.isEmpty()) return null
-            var from=table+" JOIN (SELECT hit,sum(weight) AS score FROM ("+
-                votes.joinToString(" UNION ALL ")+") GROUP BY hit) ranks ON "+table+".rowid=hit WHERE gone=0"
+            // Drive lookups from the ranked IDs. Otherwise SQLite can walk every
+            // live origin in date order even when a term has just one hit.
+            var from="(SELECT hit,sum(weight) AS score FROM ("+
+                votes.joinToString(" UNION ALL ")+") GROUP BY hit) ranks CROSS JOIN "+table+" ON "+table+".rowid=hit WHERE gone=0"
             if (mac) { from+=" AND slot=?"; args+=slot }
             if (filter.after>0 || filter.before<Long.MAX_VALUE) {
                 from+=" AND stamp>=? AND stamp<?"
                 args+=filter.after.toString()
                 args+=filter.before.toString()
             }
-            if (filter.kind=="screenshot") from+=if (mac) " AND shot=1" else " AND lower(name) LIKE 'screenshot%'"
+            if (filter.kind=="screenshot") from+=screenshotFilter(mac,pin,args)
             val kind=video?.let { if (it) "video" else "photo" } ?: filter.kind?.takeIf { it!="screenshot" }
             if (kind!=null) { from+=" AND kind=?";args+=kind }
             return PhotoPlan(from,args)

@@ -143,7 +143,7 @@ private fun PageStrip(
                 bitmap == null && failed -> PageError(if (photo) "Couldn’t open this photo." else "Couldn’t draw this page.",
                     photo) { attempt++ }
                 bitmap == null -> PageLoading(photo)
-                current -> ZoomPhoto(bitmap, label, tap) { zoomed = it }
+                current -> ZoomPhoto(bitmap, label, tap, { zoomed = it })
                 else -> Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             }
         }

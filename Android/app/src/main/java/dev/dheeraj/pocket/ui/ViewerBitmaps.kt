@@ -10,6 +10,7 @@ import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import dev.dheeraj.pocket.PocketFile
@@ -19,7 +20,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** Storage Access Framework providers need not implement loadThumbnail. */
-internal fun Context.viewerThumbnail(file: PocketFile, edge: Int): Bitmap? {
+internal fun Context.viewerThumbnail(file: PocketFile, edge: Int, signal: CancellationSignal? = null): Bitmap? {
+    signal?.throwIfCanceled()
     val resolver = contentResolver
     if (file.mime == "application/pdf") {
         return resolver.openFileDescriptor(file.uri, "r")?.use { fd -> PdfRenderer(fd).use { it.viewerPage(0, edge) } }
@@ -28,11 +30,14 @@ internal fun Context.viewerThumbnail(file: PocketFile, edge: Int): Bitmap? {
     if (!file.isPicture && !video) return null
     if (Build.VERSION.SDK_INT >= 29) {
         try {
-            return resolver.loadThumbnail(file.uri, Size(edge, edge), null)
+            return resolver.loadThumbnail(file.uri, Size(edge, edge), signal)
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (denied: SecurityException) {
+            throw denied
         } catch (_: Exception) {
             // Fall through to a bounded read of the content URI itself.
+            signal?.throwIfCanceled()
         }
     }
     if (file.isPicture) return resolver.viewerPhoto(file.uri, edge)
@@ -70,6 +75,7 @@ internal fun ContentResolver.viewerPhoto(uri: Uri, edge: Int): Bitmap {
         postRotate(exif.rotationDegrees.toFloat())
     }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, transform, true)
+        .also { if (it !== bitmap) bitmap.recycle() }
 }
 
 /** PdfRenderer allows one open page. Closing the document takes the same lock, off the UI thread. */

@@ -178,14 +178,25 @@ internal class PhotoSession : ViewModel() {
 }
 
 @Composable
-internal fun PhotoViewer(photos: OpenPhotos,sync: SiftSync,close: ()->Unit,open: (Uri)->Unit) {
+internal fun PhotoViewer(photos: OpenPhotos,sync: SiftSync,close: ()->Unit,open: (Uri)->Unit,
+                         pictureModifier: Modifier = Modifier) {
+    val cache = LocalGalleryThumbnails.current
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        ViewerPages(photos,sync,close,open)
+        val first = remember(photos) { photos.tile(photos.page) }
+        val cached = remember(photos, cache) { first?.let { cache?.get(it.thumbnailKey()) } }
+        var controls by remember(photos) { mutableStateOf(false) }
+        // The tapped photo already has pixels. Draw it before creating a pager,
+        // formatters, the save sheet's launchers and the playback controls.
+        if (!controls && cached != null && first != null) {
+            Image(cached, first.item.name, pictureModifier.fillMaxSize().background(Stage), contentScale=ContentScale.Fit)
+            LaunchedEffect(photos) { withFrameNanos { }; controls = true }
+        } else ViewerPages(photos,sync,close,open,pictureModifier)
     }
 }
 
 @Composable
-private fun ViewerPages(photos: OpenPhotos, sync: SiftSync, close: () -> Unit, open: (Uri) -> Unit) {
+private fun ViewerPages(photos: OpenPhotos, sync: SiftSync, close: () -> Unit, open: (Uri) -> Unit,
+                        pictureModifier: Modifier) {
     val pager = rememberPagerState(photos.page) { photos.pages }
     val page = pager.settledPage
     val original = photos.tile(page)
@@ -285,7 +296,8 @@ private fun ViewerPages(photos: OpenPhotos, sync: SiftSync, close: () -> Unit, o
     val canPull by rememberUpdatedState(!zoomed && !pager.isScrollInProgress)
     val dismiss by rememberUpdatedState(close)
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - pull.progress * .85f }.background(Stage)) {
-        HorizontalPager(pager, Modifier.fillMaxSize().clipToBounds().pointerInput(pull) {
+        HorizontalPager(pager, Modifier.fillMaxSize().galleryMotion(pager.isScrollInProgress)
+            .clipToBounds().pointerInput(pull) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 if (!canPull) return@awaitEachGesture
@@ -334,7 +346,7 @@ private fun ViewerPages(photos: OpenPhotos, sync: SiftSync, close: () -> Unit, o
                 val play = current && movie && (uri != null || media?.clip == true)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (picture != null && current && !movie) {
-                        ZoomPhoto(picture, item.item.name, { chrome = !chrome }, { zoomed = it })
+                        ZoomPhoto(picture, item.item.name, { chrome = !chrome }, { zoomed = it }, pictureModifier)
                     } else if (picture != null) {
                         Image(picture, item.item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     } else if (!play && (!thumb.missing || (current && loading))) {
@@ -590,7 +602,7 @@ private fun ViewerActions(
 }
 
 @Composable
-internal fun ZoomPhoto(image: ImageBitmap,name: String,tap: ()->Unit,zoomed: (Boolean)->Unit) {
+internal fun ZoomPhoto(image: ImageBitmap,name: String,tap: ()->Unit,zoomed: (Boolean)->Unit,modifier: Modifier = Modifier) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
@@ -626,7 +638,7 @@ internal fun ZoomPhoto(image: ImageBitmap,name: String,tap: ()->Unit,zoomed: (Bo
         transform(Offset(size.width * .5f, size.height * .5f), Offset.Zero, 1f)
     }
     // The higher tier replaces the pixels in place, so zoom survives the change.
-    Image(image,name,Modifier.fillMaxSize().onSizeChanged { size=it }
+    Image(image,name,modifier.fillMaxSize().onSizeChanged { size=it }
         .semantics { customActions=listOf(CustomAccessibilityAction(if (zoom>1.01f) "Zoom out" else "Zoom in") {
             toggle(Offset(size.width*.5f,size.height*.5f)); true
         }) }

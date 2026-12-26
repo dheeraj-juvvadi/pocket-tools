@@ -1,5 +1,11 @@
 package dev.dheeraj.pocket.sync
 
+import android.os.Build
+import android.os.PowerManager
+import androidx.compose.ui.FrameRateCategory
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -47,6 +53,19 @@ internal fun photoCuts(layout: String,count: Int): List<Cut> = when {
 
 internal val PhotoGap = 2.dp
 
+/** A motion hint for capable displays. Do not pin the entire window to a
+ * refresh rate while reading a photo, playing a movie or saving power. */
+@Composable
+internal fun Modifier.galleryMotion(moving: Boolean): Modifier {
+    if (!moving || Build.VERSION.SDK_INT < 35) return this
+    val app = LocalContext.current.applicationContext
+    val allow = remember(app) {
+        val power = app.getSystemService(PowerManager::class.java)
+        power != null && !power.isPowerSaveMode && power.currentThermalStatus < PowerManager.THERMAL_STATUS_MODERATE
+    }
+    return if (allow) preferredFrameRate(FrameRateCategory.High) else this
+}
+
 @Composable
 internal fun PhotoFrames(tiles: List<MediaTile>, layout: String, sync: SiftSync, modifier: Modifier, open: (MediaTile) -> Unit) {
     val cuts = remember(layout, tiles.size) { photoCuts(layout, tiles.size) }
@@ -61,14 +80,18 @@ internal fun PhotoFrames(tiles: List<MediaTile>, layout: String, sync: SiftSync,
 }
 
 @Composable
-internal fun MosaicRow(frame: MosaicFrame, tile: (Int) -> MediaTile?, sync: SiftSync, open: (Int, String) -> Unit) {
+internal fun MosaicRow(frame: MosaicFrame, tile: (Int) -> MediaTile?, sync: SiftSync, widthPx: Int,
+                       open: (Int, String) -> Unit) {
     FrameLayout(frame.cuts, Modifier.fillMaxWidth(), frame.height) {
         frame.cuts.indices.forEach { slot ->
             val index = frame.start + slot
             val item = tile(index)
             if (item == null) Box(Modifier.background(MaterialTheme.colorScheme.surfaceContainer))
             else key(item.item.id) {
-                PhotoTile(item, sync, Modifier, large = slot == frame.cover, corner = false) {
+                val cut = frame.cuts[slot]
+                val side = (maxOf(cut.width, cut.height * frame.height) * widthPx).toInt()
+                val edge = ((side + 63) / 64 * 64).coerceIn(192, if (slot == frame.cover) 896 else 512)
+                PhotoTile(item, sync, Modifier, large = slot == frame.cover, corner = false, edge = edge) {
                     open(index, item.item.id)
                 }
             }
@@ -101,7 +124,8 @@ private fun FrameLayout(cuts: List<Cut>, modifier: Modifier, heightRatio: Float?
 }
 
 @Composable
-internal fun PhotoTile(tile: MediaTile,sync: SiftSync,modifier: Modifier,large: Boolean=false,corner: Boolean=true,open: () -> Unit) {
+internal fun PhotoTile(tile: MediaTile,sync: SiftSync,modifier: Modifier,large: Boolean=false,corner: Boolean=true,
+                       edge: Int = if (large) 512 else 320,open: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val video = tile.item.kind=="video"
     val label = remember(tile.item.name, video, tile.item.date, tile.saved) {
@@ -111,7 +135,7 @@ internal fun PhotoTile(tile: MediaTile,sync: SiftSync,modifier: Modifier,large: 
     Box((if (corner) modifier.clip(RoundedCornerShape(6.dp)) else modifier)
         .clickable(role=Role.Button,onClickLabel="Open",onClick=open)
         .semantics { contentDescription=label }) {
-        MediaPicture(tile,sync,Modifier.matchParentSize(),edge=if (large) 900 else 460)
+        MediaPicture(tile,sync,Modifier.matchParentSize(),edge=edge)
         if (video) Icon(Icons.Outlined.PlayArrow,null,Modifier.align(Alignment.BottomStart).padding(6.dp)
             .size(if (large) 32.dp else 23.dp).background(Color.Black.copy(alpha=.58f),CircleShape)
             .padding(if (large) 6.dp else 3.dp),tint=Color.White)

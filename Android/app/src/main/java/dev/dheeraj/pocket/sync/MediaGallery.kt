@@ -143,6 +143,7 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 560.dp
             val pixels = LocalDensity.current
+            val gridWidth = constraints.maxWidth
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val gap = with(pixels) { PhotoGap.roundToPx() }
             var headingHeight by remember(pixels) { mutableIntStateOf(with(pixels) { 44.dp.roundToPx() }) }
@@ -358,6 +359,7 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                         state.busy, Modifier.weight(1f), { search(""); kind = "All" }) { sync.start() }
                     else -> Box(Modifier.weight(1f).fillMaxWidth()) {
                         LazyColumn(Modifier.fillMaxSize().testTag("photo-library")
+                            .galleryMotion(browsing && (list.isScrollInProgress || touching))
                             .pinchGridAt(contact = { touching = it }) { step, point, size -> resize(step, point, size) },
                             state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
                             item("collections") {
@@ -396,7 +398,7 @@ internal fun MediaGallery(sync: SiftSync, back: () -> Unit, connect: () -> Unit,
                                     }
                                 }
                                 val frame = remember(group, row, fixed, window) { frameAt(group, row) }
-                                MosaicRow(frame, { tileAt(it + group.first) }, sync) { index, id ->
+                                MosaicRow(frame, { tileAt(it + group.first) }, sync, gridWidth) { index, id ->
                                     show(index + group.first, id)
                                 }
                             }

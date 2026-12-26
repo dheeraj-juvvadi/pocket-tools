@@ -325,7 +325,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
         }
         val kind = video?.let { if (it) "video" else "photo" } ?: filter.kind
         if (kind != null) {
-            if (kind == "screenshot") query += if (mac) " AND shot=1" else " AND lower(name) LIKE 'screenshot%'"
+            if (kind == "screenshot") query += PhotoPlan.screenshotFilter(mac,pin,args)
             else { query += " AND kind=?"; args.add(kind) }
         }
         for (word in filter.words) {
@@ -335,10 +335,8 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
                 query += " OR id IN (SELECT id FROM media_terms WHERE slot=? AND instr(words,?)>0)"
                 args.add(slot)
                 args.add(word)
-            } else {
-                query += " OR uri IN (SELECT s.uri FROM stamps s JOIN capture_index c ON c.hash=s.hash " +
-                    "JOIN capture_words w ON w.docid=c.id WHERE instr(lower(w.body || ' ' || w.title),?)>0)"
-                args.add(word)
+            } else if (!pin.isNullOrBlank()) {
+                query += " OR seq IN (" + PhotoPlan.captureHits(word,pin,args,ranked=false) + ")"
             }
             if (word.any(Char::isDigit)) {
                 query += " OR instr(date(stamp/1000,'unixepoch','localtime'),?)>0"
@@ -357,7 +355,7 @@ internal class MediaCatalog(private val db: SQLiteDatabase, val slot: String, pr
 
     fun ranked(text: String, mac: Boolean, video: Boolean?, limit: Int, offset: Int, hints: PhotoHints, cloud: PhotoAnswer): MediaShelf {
         val filter = RecallQuery(text)
-        val plan = PhotoPlan.build(filter,mac,video,slot,hints,cloud)
+        val plan = PhotoPlan.build(filter,mac,video,slot,pin,hints,cloud)
             ?: return shelf(mac,text,video,limit,offset)
         val total = count("SELECT count(*) FROM "+plan.from,*plan.args.toTypedArray())
         val rows = if (total==0) emptyList() else tileRows(mac,plan.from,plan.args,"score DESC,stamp DESC,id",limit,offset)
