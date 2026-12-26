@@ -1,5 +1,9 @@
 package dev.dheeraj.pocket.photo
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.ObjectInputStream
+import java.io.ObjectOutputStream
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -37,6 +41,64 @@ class PhotoRecipeTest {
         (8..18).forEach { history.commit(it) }
         repeat(10) { history.undo() }
         assertEquals(15, history.current)
+    }
+
+    @Test fun restoringADragKeepsExactlyOneUndoAndDoesNotMutateTheLiveGesture() {
+        val history = EditHistory(0, 2)
+        history.commit(1)
+        history.commit(2)
+        history.undo()
+        history.preview(3)
+        val copy = EditHistory(0, 2).apply { restore(history.snapshot()) }
+        assertEquals(3, copy.current)
+        assertFalse(copy.canRedo)
+        copy.undo()
+        assertEquals(1, copy.current)
+        copy.redo()
+        assertEquals(3, copy.current)
+        history.preview(1)
+        history.commit()
+        assertTrue(history.canRedo)
+        history.redo()
+        assertEquals(2, history.current)
+        history.preview(4)
+        assertEquals(listOf(1, 2), history.snapshot().past)
+    }
+
+    @Test fun savedActivityKeepsEightyEditsInOneSmallSerializableEntry() {
+        val history = EditHistory(PhotoRecipe())
+        repeat(98) { value ->
+            var grade = Grade().withLook(Look.FXN2).point(1, value)
+            for (key in lightControls + colourControls + detailControls) grade = grade.set(key, value)
+            for (band in Band.entries) grade = grade.mix(band, MixAxis.Hue, value)
+            history.commit(PhotoRecipe(grade, Frame(turns = value % 4).cropTo(Aspect.Square, photo)))
+        }
+        repeat(12) { history.undo() }
+        val ready = ReadyPhoto("some-id", "content://album/1", "image.jpg", "image/jpeg", photo, 49_850)
+        val bookmark = PhotoBookmark(true, ready.original, history.snapshot(), history.current, PhotoTool.Looks,
+            options = ExportOptions(kb = 50, mb = true), prepared = ready)
+        val buffer = ByteArrayOutputStream()
+        ObjectOutputStream(buffer).use { it.writeObject(bookmark) }
+        assertTrue("Saved ${buffer.size()} bytes", buffer.size() < 100_000)
+        val decoded = ObjectInputStream(ByteArrayInputStream(buffer.toByteArray())).use { it.readObject() as PhotoBookmark }
+        assertEquals(bookmark, decoded)
+        val copy = EditHistory(PhotoRecipe()).apply { restore(requireNotNull(decoded.edits)) }
+        repeat(12) { copy.redo() }
+        assertEquals(97, copy.current.grade.curve[1])
+        repeat(80) { copy.undo() }
+        assertEquals(17, copy.current.grade.curve[1])
+        assertFalse(copy.canUndo)
+    }
+
+    @Test fun nonJpegFormatsIgnoreAnEarlierFileLimit() {
+        val options = ExportOptions(longest = 720, kb = 75, mb = true)
+        assertEquals("0.075 MB", options.draft().capLabel)
+        assertEquals(74_999, options.limit?.maxBytes)
+        for (format in listOf(PhotoFormat.Png, PhotoFormat.WebP)) {
+            val losslessOrWeb = options.copy(format = format)
+            assertEquals(null, losslessOrWeb.limit)
+            assertEquals(Dimensions(720, 540), losslessOrWeb.size(photo))
+        }
     }
 
     @Test fun noOpDoesNotLoseHistoryOrAlterDefaultGrade() {

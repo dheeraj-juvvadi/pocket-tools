@@ -1,5 +1,6 @@
 package dev.dheeraj.pocket.photo
 
+import java.io.Serializable
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -67,7 +68,7 @@ internal enum class MixAxis(val label: String) {
     Hue("Hue"), Saturation("Saturation"), Luminance("Luminance")
 }
 
-internal data class Mix(val hue: Int = 0, val saturation: Int = 0, val luminance: Int = 0) {
+internal data class Mix(val hue: Int = 0, val saturation: Int = 0, val luminance: Int = 0) : Serializable {
     operator fun get(axis: MixAxis) = when (axis) {
         MixAxis.Hue -> hue
         MixAxis.Saturation -> saturation
@@ -138,7 +139,7 @@ internal data class Grade(
     val curve: List<Int> = linearCurve,
     val filmGrain: Boolean = true,
     val border: FilmBorder = FilmBorder.Off
-) {
+) : Serializable {
     operator fun get(key: Adjustment): Int =
         if (key == Adjustment.Amount) amount else values[key] ?: key.neutral
 
@@ -192,7 +193,7 @@ internal data class Grade(
     }
 }
 
-internal data class Dimensions(val w: Int, val h: Int) {
+internal data class Dimensions(val w: Int, val h: Int) : Serializable {
     init { require(w > 0 && h > 0) }
     val pixels get() = w.toLong() * h
     val ratio get() = w.toFloat() / h
@@ -212,7 +213,7 @@ internal data class Dimensions(val w: Int, val h: Int) {
 /** Bounds in the upright photo, normalised after rotation and straightening. */
 internal data class Cut(
     val left: Float = 0f, val top: Float = 0f, val right: Float = 1f, val bottom: Float = 1f
-) {
+) : Serializable {
     val width get() = right - left
     val height get() = bottom - top
     val midX get() = (left + right) / 2
@@ -283,7 +284,7 @@ internal data class Frame(
     val angle: Int = 0,
     val cut: Cut = Cut(),
     val aspect: Aspect = Aspect.Free
-) {
+) : Serializable {
     fun turn() = copy(
         turns = (turns + if (mirror) 3 else 1) % 4,
         cut = cut.rotated(), aspect = aspect.rotated()
@@ -314,7 +315,9 @@ internal data class Frame(
     }
 }
 
-internal data class PhotoRecipe(val grade: Grade = Grade(), val frame: Frame = Frame())
+internal data class PhotoRecipe(val grade: Grade = Grade(), val frame: Frame = Frame()) : Serializable
+
+internal data class EditStack<T : Any>(val past: List<T>, val current: T, val future: List<T>) : Serializable
 
 /** One history entry per gesture, regardless of how many intermediate values are previewed. */
 internal class EditHistory<T : Any>(initial: T, private val capacity: Int = 80) {
@@ -325,6 +328,22 @@ internal class EditHistory<T : Any>(initial: T, private val capacity: Int = 80) 
     private val future = ArrayDeque<T>()
     val canUndo get() = past.isNotEmpty() || (start != null && start != current)
     val canRedo get() = future.isNotEmpty() && (start == null || start == current)
+
+    /** Save an unfinished drag as one edit without altering the live gesture or sharing its deques. */
+    fun snapshot(): EditStack<T> {
+        val origin = start?.takeIf { it != current }
+        return if (origin == null) EditStack(past.toList(), current, future.toList())
+        else EditStack((past + origin).takeLast(capacity), current, emptyList())
+    }
+
+    fun restore(stack: EditStack<T>) {
+        start = null
+        past.clear()
+        past.addAll(stack.past.takeLast(capacity))
+        current = stack.current
+        future.clear()
+        future.addAll(stack.future.takeLast(capacity - past.size))
+    }
 
     fun preview(value: T) {
         if (start == null) start = current

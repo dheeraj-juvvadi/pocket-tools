@@ -15,9 +15,15 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
+import dev.dheeraj.pocket.fit.FitDraft
+import dev.dheeraj.pocket.fit.FitEngine
+import dev.dheeraj.pocket.fit.FitLimit
+import dev.dheeraj.pocket.fit.FitSpec
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.Serializable
+import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -50,17 +56,48 @@ internal enum class PhotoFormat(val label: String, val extension: String, val mi
 internal data class ExportOptions(
     val format: PhotoFormat = PhotoFormat.Jpeg,
     val quality: Int = 94,
-    val longest: Int = Int.MAX_VALUE
-) {
+    val longest: Int = Int.MAX_VALUE,
+    val kb: Int? = null,
+    val mb: Boolean = false
+) : Serializable {
+    val limit get() = kb?.takeIf { format == PhotoFormat.Jpeg }?.let { FitSpec(it) }
+    fun draft() = FitDraft(limit = (kb ?: 100).toString()).switchUnit(mb)
+
     fun size(full: Dimensions): Dimensions {
         // Reserve room for previews, codec buffers and the rest of the app. Use one large output
         // bitmap and bounded source tiles. Display these exact dimensions before export.
         val pixelBudget = ((Runtime.getRuntime().maxMemory() - 32L * 1024 * 1024) / 8)
             .coerceIn(5_000_000L, 48_000_000L)
-        return full.limited(min(16384, longest), pixelBudget)
+        return limit?.startingSize(full, (Runtime.getRuntime().maxMemory() / 20).coerceIn(2_000_000L, 8_500_000L))
+            ?: full.limited(min(16384, longest), pixelBudget)
     }
 
     fun filename(source: PhotoSource) = "${source.stem}-edit.${format.extension}"
+}
+
+/** Only this receipt travels through saved state. Even a full-size PNG stays on private disk. */
+internal data class ReadyPhoto(
+    val id: String, val original: String, val name: String, val mime: String, val size: Dimensions, val bytes: Long
+) : Serializable {
+    fun file(cache: File): File {
+        require(UUID.fromString(id).toString() == id)
+        return File(cache, "photo-export/$id")
+    }
+
+    fun release(cache: File) { file(cache).delete() }
+
+    fun deliver(resolver: ContentResolver, cache: File, destination: Uri): PhotoCopy {
+        val file = file(cache)
+        if (bytes <= 0L || file.length() != bytes) {
+            throw FitLimit("Android cleared the prepared copy. Tap Export to try again.")
+        }
+        val title = file.inputStream().use { input ->
+            FitEngine.save(resolver, Uri.parse(original), destination, name, bytes) { output ->
+                if (input.copyTo(output, 64 * 1024) != bytes) throw IOException("Incomplete photo copy.")
+            }
+        }
+        return PhotoCopy(destination, title, mime, size, bytes)
+    }
 }
 
 internal object PhotoFiles {
@@ -307,18 +344,25 @@ internal object PhotoFiles {
         }
     }
 
-    /** Encode in app cache first. The chosen document is opened only after a complete render. */
-    suspend fun export(
+    /** Finish rendering before Android opens the picker. The source grant can expire while it is open. */
+    suspend fun prepare(
         resolver: ContentResolver, cache: File, source: PhotoSource, recipe: PhotoRecipe,
-        options: ExportOptions, destination: Uri, progress: (Float) -> Unit
-    ): PhotoCopy {
-        if (source.uri == destination) throw IOException("Choose a different file to keep the original.")
+        options: ExportOptions, progress: (Float) -> Unit
+    ): ReadyPhoto {
         if (bounds(resolver, source.uri) != source.raw) throw IOException("The original changed. Open it again.")
         val target = options.size(recipe.frame.dimensions(source.size))
         val context = currentCoroutineContext()
-        val temp = File.createTempFile("photo-", ".part", cache)
+        val receipt = ReadyPhoto(UUID.randomUUID().toString(), source.uri.toString(), options.filename(source),
+            options.format.mime, target, 0L)
+        val temp = receipt.file(cache)
+        val folder = requireNotNull(temp.parentFile)
+        folder.mkdirs()
+        val expired = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+        folder.listFiles()?.filter { it.lastModified() < expired }?.forEach { it.delete() }
         try {
             val result = Bitmap.createBitmap(target.w, target.h, Bitmap.Config.ARGB_8888)
+            val limit = options.limit
+            var size = target
             try {
                 val canvas = Canvas(result)
                 composeOriginal(resolver, source, recipe.frame, target, canvas) { progress(.32f * it) }
@@ -329,24 +373,45 @@ internal object PhotoFiles {
                     canvas.drawColor(android.graphics.Color.WHITE, PorterDuff.Mode.DST_OVER)
                 }
                 progress(.84f)
-                temp.outputStream().buffered().use { out ->
-                    if (!result.compress(options.format.codec, options.quality, out)) {
-                        throw IOException("The image could not be encoded.")
+                if (limit != null) {
+                    val found = FitEngine.measuredJpeg(limit, target, result) { dimensions ->
+                        Bitmap.createScaledBitmap(result, dimensions.w, dimensions.h, true)
+                    }
+                    size = found.size
+                    temp.writeBytes(found.data)
+                    if (temp.length() != found.data.size.toLong()) throw IOException("Incomplete JPEG.")
+                } else {
+                    temp.outputStream().buffered().use { out ->
+                        if (!result.compress(options.format.codec, options.quality, out)) {
+                            throw IOException("The image could not be encoded.")
+                        }
                     }
                 }
             } finally {
                 result.recycle()
             }
             context.ensureActive()
+            val bytes = temp.length()
+            if (bytes <= 0L || (limit != null && bytes > limit.maxBytes)) throw IOException("Invalid photo size.")
             progress(.96f)
-            val output = resolver.openOutputStream(destination, "wt")
-                ?: throw IOException("Choose another save location.")
-            output.use { out -> temp.inputStream().use { it.copyTo(out, 64 * 1024) } }
-            progress(1f)
-            return PhotoCopy(destination, nameOf(resolver, destination, options.filename(source)),
-                options.format.mime, target, temp.length())
-        } finally {
+            return receipt.copy(size = size, bytes = bytes)
+        } catch (failure: Throwable) {
             temp.delete()
+            throw failure
+        }
+    }
+
+    suspend fun export(
+        resolver: ContentResolver, cache: File, source: PhotoSource, recipe: PhotoRecipe,
+        options: ExportOptions, destination: Uri, progress: (Float) -> Unit
+    ): PhotoCopy {
+        if (source.uri == destination) throw IOException("Choose a different file to keep the original.")
+        val ready = prepare(resolver, cache, source, recipe, options, progress)
+        try {
+            currentCoroutineContext().ensureActive()
+            return ready.deliver(resolver, cache, destination).also { progress(1f) }
+        } finally {
+            ready.release(cache)
         }
     }
 }

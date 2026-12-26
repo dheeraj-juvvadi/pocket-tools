@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,6 +78,15 @@ fun PhotoScreen(onBack: () -> Unit, onSaved: (Uri, String) -> Unit, initialUri: 
     val activity = LocalActivity.current
     val snackbars = remember { SnackbarHostState() }
     var dialog by rememberSaveable { mutableStateOf(PhotoDialog.None) }
+    var launchedFile by rememberSaveable { mutableStateOf<String?>(null) }
+    val before = rememberSaveable(saver = Saver(save = { _: PhotoBookmark -> editor.bookmark() }, restore = { it })) {
+        PhotoBookmark()
+    }
+    // A recreated registry can deliver the save result as soon as the launcher registers.
+    DisposableEffect(editor, initialUri) {
+        editor.restore(before, initialUri)
+        onDispose { }
+    }
 
     fun leave() {
         if (editor.progress != null) return
@@ -116,17 +126,22 @@ fun PhotoScreen(onBack: () -> Unit, onSaved: (Uri, String) -> Unit, initialUri: 
             } catch (_: SecurityException) {
                 // A provider may only grant access for the current session.
             }
-            editor.export(uri)
         }
+        editor.finishSave(uri)
     }
 
-    LaunchedEffect(initialUri) {
-        if (!editor.started || editor.supplied != initialUri) {
-            editor.started = true
-            editor.supplied = initialUri
-            if (initialUri != null) editor.open(initialUri) else choosePhoto()
+    LaunchedEffect(editor.prepared?.id) {
+        val copy = editor.prepared ?: return@LaunchedEffect
+        if (launchedFile == copy.id) return@LaunchedEffect
+        launchedFile = copy.id
+        try {
+            destination.launch(copy.name)
+        } catch (_: Exception) {
+            editor.finishSave(null)
+            editor.error = "No save location is available."
         }
     }
+    LaunchedEffect(initialUri) { editor.start(initialUri, ::choosePhoto) }
     DisposableEffect(editor, activity) {
         onDispose {
             if (activity?.isChangingConfigurations != true && editor.progress == null) editor.close()
@@ -184,11 +199,8 @@ fun PhotoScreen(onBack: () -> Unit, onSaved: (Uri, String) -> Unit, initialUri: 
         PhotoDialog.Presets -> PresetSheet(editor, dismiss)
         PhotoDialog.Details -> PhotoDetailsSheet(editor, dismiss)
         PhotoDialog.Export -> ExportPhotoSheet(editor, dismiss) {
-            editor.source?.let { source ->
-                dismiss()
-                try { destination.launch(editor.options.filename(source)) }
-                catch (_: Exception) { editor.error = "No save location is available." }
-            }
+            dismiss()
+            editor.prepareSave()
         }
         PhotoDialog.None -> Unit
     }

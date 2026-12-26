@@ -2,7 +2,6 @@ package dev.dheeraj.pocket.photo
 
 import android.content.ClipData
 import android.content.Intent
-import android.text.format.Formatter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -40,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -51,7 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -62,6 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.dheeraj.pocket.fit.FitDraft
+import dev.dheeraj.pocket.fit.LimitChooser
+import dev.dheeraj.pocket.fit.displayBytes
+import dev.dheeraj.pocket.fit.exactBytes
 
 
 @Composable
@@ -69,6 +77,7 @@ internal fun ExportStatus(editor: PhotoSession, progress: Float) {
     val phase = when {
         progress < .32f -> "Reading original"
         progress < .84f -> "Applying edits"
+        progress < .96f && editor.options.limit != null -> "Fitting to size"
         progress < .96f -> "Encoding ${editor.options.format.label}"
         else -> "Saving copy"
     }
@@ -81,7 +90,10 @@ internal fun ExportStatus(editor: PhotoSession, progress: Float) {
                         Text(phase, style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         editor.outputSize?.let {
-                            Text("${editor.options.size(it).label} px", style = MaterialTheme.typography.bodyMedium,
+                            val options = editor.options
+                            val detail = if (options.limit == null) "${options.size(it).label} px"
+                                else "Under ${options.draft().capLabel}"
+                            Text(detail, style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -97,7 +109,14 @@ internal fun ExportStatus(editor: PhotoSession, progress: Float) {
 internal fun ExportPhotoSheet(editor: PhotoSession, onDismiss: () -> Unit, onCreate: () -> Unit) {
     val full = editor.outputSize ?: return
     val options = editor.options
-    val maximum = options.copy(longest = Int.MAX_VALUE).size(full)
+    val touch = LocalHapticFeedback.current
+    val focus = LocalFocusManager.current
+    var limitText by rememberSaveable { mutableStateOf(options.draft().limit) }
+    var useMB by rememberSaveable { mutableStateOf(options.mb) }
+    val draft = FitDraft(limitText, useMB)
+    val fitting = options.limit != null
+    val problem = if (fitting) draft.problem else null
+    val maximum = options.copy(longest = Int.MAX_VALUE, kb = null).size(full)
     val colors = MaterialTheme.colorScheme
     val sizes = listOf(Int.MAX_VALUE, 4096, 2048, 1080, 720).filter { it == Int.MAX_VALUE || it < maximum.longest }
     val selected = options.longest.takeIf { it in sizes } ?: Int.MAX_VALUE
@@ -115,8 +134,13 @@ internal fun ExportPhotoSheet(editor: PhotoSession, onDismiss: () -> Unit, onCre
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Export a copy", style = MaterialTheme.typography.headlineMedium,
                         modifier = Modifier.semantics { heading() })
-                    Text(result.label + " px", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
-                    if (maximum != full) Text("Limited to ${maximum.label} on this phone.",
+                    val detail = when {
+                        !fitting -> result.label + " px"
+                        problem == null -> "Under ${draft.capLabel}"
+                        else -> "Choose a file limit"
+                    }
+                    Text(detail, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
+                    if (!fitting && maximum != full) Text("Limited to ${maximum.label} on this phone.",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
             }
@@ -132,7 +156,11 @@ internal fun ExportPhotoSheet(editor: PhotoSession, onDismiss: () -> Unit, onCre
                         Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
                             .background(if (selectedFormat) colors.surface else colors.surfaceContainer)
                             .selectable(selectedFormat, role = Role.RadioButton) {
-                                editor.options = options.copy(format = format)
+                                if (!selectedFormat) {
+                                    focus.clearFocus()
+                                    touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    editor.options = options.copy(format = format)
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -141,7 +169,37 @@ internal fun ExportPhotoSheet(editor: PhotoSession, onDismiss: () -> Unit, onCre
                     }
                 }
             }
-            if (sizes.size > 1) {
+            if (options.format == PhotoFormat.Jpeg) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
+                            .toggleable(fitting, role = Role.Switch) { enabled ->
+                                focus.clearFocus()
+                                touch.performHapticFeedback(
+                                    if (enabled) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff
+                                )
+                                editor.options = options.copy(kb = if (enabled) draft.kb ?: 100 else null, mb = useMB)
+                            }.heightIn(min = 62.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Fit to file size", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Switch(fitting, onCheckedChange = null)
+                    }
+                    if (fitting) {
+                        Spacer(Modifier.height(6.dp))
+                        LimitChooser(draft, enabled = true) { value, _ ->
+                            limitText = value.limit
+                            useMB = value.mb
+                            value.kb?.let { editor.options = options.copy(kb = it, mb = value.mb) }
+                        }
+                        if (problem != null) {
+                            Text(problem, Modifier.padding(top = 10.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                                style = MaterialTheme.typography.bodyMedium, color = colors.error)
+                        }
+                    }
+                }
+            }
+            if (!fitting && sizes.size > 1) {
                 Spacer(Modifier.height(16.dp))
                 Column(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 8.dp)) {
                     for (longest in sizes) {
@@ -154,6 +212,7 @@ internal fun ExportPhotoSheet(editor: PhotoSession, onDismiss: () -> Unit, onCre
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                                 .selectable(longest == selected, role = Role.RadioButton) {
+                                    if (longest != selected) touch.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                     editor.options = options.copy(longest = longest)
                                 }.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -167,21 +226,22 @@ internal fun ExportPhotoSheet(editor: PhotoSession, onDismiss: () -> Unit, onCre
                     }
                 }
             }
-            if (options.format != PhotoFormat.Png) {
+            if (!fitting && options.format != PhotoFormat.Png) {
                 Text("Quality", Modifier.padding(start = 20.dp, top = 14.dp), style = MaterialTheme.typography.titleMedium)
                 PhotoRuler("Quality", options.quality, "${options.quality}%", 20, 100, 94, 1,
                     onChange = { q, _ -> editor.options = options.copy(quality = q) }, onFinish = {}, quality = true)
             }
             val note = when (options.format) {
                 PhotoFormat.Png -> "Lossless PNG keeps transparent areas."
-                PhotoFormat.Jpeg -> "JPEG fills transparent areas with white."
+                PhotoFormat.Jpeg -> if (fitting) "Resolution and quality adjust to fit. Your crop stays the same."
+                    else "JPEG fills transparent areas with white."
                 PhotoFormat.WebP -> "WebP keeps transparent areas."
             }
             Text("$note Location and camera details are removed.",
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             Button(
-                onClick = onCreate, shape = RoundedCornerShape(50),
+                onClick = onCreate, enabled = problem == null && !editor.busy, shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).heightIn(min = 54.dp)
             ) { Text("Save copy", style = MaterialTheme.typography.titleMedium) }
         }
@@ -223,8 +283,10 @@ internal fun PhotoResultSheet(editor: PhotoSession, copy: PhotoCopy, onDismiss: 
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite; heading() })
                     }
                     Text(copy.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("${copy.size.label} px   ·   ${Formatter.formatShortFileSize(context, copy.bytes)}",
+                    Text("${copy.size.label} px   ·   ${displayBytes(copy.bytes)}",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    if (editor.options.limit != null) Text(exactBytes(copy.bytes),
+                        style = MaterialTheme.typography.labelLarge, color = colors.primary)
                 }
             }
             error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error) }

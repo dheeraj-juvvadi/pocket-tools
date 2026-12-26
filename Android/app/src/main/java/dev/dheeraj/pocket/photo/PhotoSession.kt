@@ -8,12 +8,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.dheeraj.pocket.fit.FitLimit
 import java.io.IOException
+import java.io.Serializable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** One compact saved-state entry. Bitmaps and encoded files never enter the activity bundle. */
+internal data class PhotoBookmark(
+    val started: Boolean = false, val uri: String? = null, val edits: EditStack<PhotoRecipe>? = null,
+    val saved: PhotoRecipe = PhotoRecipe(), val tool: PhotoTool = PhotoTool.Light, val focused: Boolean = false,
+    val options: ExportOptions = ExportOptions(), val prepared: ReadyPhoto? = null
+) : Serializable
 
 /** Holds a single editing session across rotation. No full-resolution image lives in this state. */
 internal class PhotoSession(app: Application) : AndroidViewModel(app) {
@@ -21,8 +31,11 @@ internal class PhotoSession(app: Application) : AndroidViewModel(app) {
     private val cache = app.cacheDir
     private val storage = app.getSharedPreferences("photo-grades", 0)
 
-    var started = false
-    var supplied: Uri? = null
+    private var started = false
+    private var supplied: Uri? = null
+    private var opening: Uri? = null
+    var prepared by mutableStateOf<ReadyPhoto?>(null)
+        private set
     var source by mutableStateOf<PhotoSource?>(null)
         private set
     var preview by mutableStateOf<PhotoPreview?>(null)
@@ -63,20 +76,57 @@ internal class PhotoSession(app: Application) : AndroidViewModel(app) {
     private var notified: PhotoCopy? = null
     val dirty get() = recipe != savedRecipe && recipe != PhotoRecipe()
     val outputSize get() = source?.size?.let { recipe.frame.dimensions(it) }
-    val busy get() = loading || progress != null
+    val busy get() = loading || progress != null || prepared != null
 
     private data class PreviewRequest(val image: PhotoSource, val edit: PhotoRecipe, val draft: Boolean)
 
-    fun open(uri: Uri) {
+    fun bookmark() = PhotoBookmark(
+        started, prepared?.original ?: (source?.uri ?: opening)?.toString(), history.snapshot(),
+        savedRecipe, tool, focused, options, prepared
+    )
+
+    fun restore(before: PhotoBookmark, initial: Uri?) {
+        if (started || !before.started) return
+        started = true
+        supplied = initial
+        before.edits?.let(history::restore)
+        recipe = history.current
+        savedRecipe = before.saved
+        tool = before.tool
+        focused = before.focused
+        options = before.options
+        prepared = before.prepared
+        opening = before.uri?.let(Uri::parse)
+    }
+
+    fun start(initial: Uri?, choose: () -> Unit) {
+        if (started && supplied == initial) {
+            if (source == null && !busy) opening?.let { load(it, restoring = true) }
+            return
+        }
+        started = true
+        supplied = initial
+        if (initial != null) open(initial) else choose()
+    }
+
+    fun open(uri: Uri) = load(uri, restoring = false)
+
+    private fun load(uri: Uri, restoring: Boolean) {
         if (busy) return
+        opening = uri
         loading = true
-        error = null
+        if (!restoring) error = null
         openJob = viewModelScope.launch {
             try {
                 val input = withContext(Dispatchers.IO) { PhotoFiles.open(resolver, uri) }
                 clearPreview()
                 source = input
                 preview = PhotoPreview(input.preview, input.preview, input.baseline)
+                opening = null
+                if (restoring) {
+                    sync(false)
+                    return@launch
+                }
                 recipe = PhotoRecipe()
                 savedRecipe = recipe
                 history = EditHistory(recipe)
@@ -206,36 +256,59 @@ internal class PhotoSession(app: Application) : AndroidViewModel(app) {
         storage.edit().putString("presets", encodePresets(presets)).apply()
     }
 
-    fun export(destination: Uri) {
+    fun prepareSave() {
         if (busy) return
         val image = source ?: return
         val edit = recipe
         val output = options
-        progress = 0f
         notified = null
+        saveWork(0f) {
+            prepared = withContext(Dispatchers.IO) {
+                PhotoFiles.prepare(resolver, cache, image, edit, output) { progress = it }
+            }
+        }
+    }
+
+    fun finishSave(destination: Uri?) {
+        val copy = prepared ?: return
+        prepared = null
+        saveWork(if (destination == null) null else .96f) {
+            try {
+                if (destination != null) {
+                    val saved = withContext(Dispatchers.IO) { copy.deliver(resolver, cache, destination) }
+                    savedRecipe = recipe
+                    result = saved
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { copy.release(cache) }
+            }
+        }
+    }
+
+    private fun saveWork(start: Float?, work: suspend () -> Unit) {
+        progress = start
         viewModelScope.launch {
             try {
-                result = withContext(Dispatchers.IO) {
-                    PhotoFiles.export(resolver, cache, image, edit, output, destination) { progress = it }
-                }
-                savedRecipe = edit
+                work()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: OutOfMemoryError) {
                 error = "Memory is low. Export a smaller copy."
             } catch (_: SecurityException) {
                 error = "Access expired. Choose the file or save location again."
+            } catch (e: FitLimit) {
+                error = e.message
             } catch (e: IOException) {
-                error = when {
-                    e.message == "Choose a different file to keep the original." -> e.message
-                    e.message == "This photo needs a smaller export size." -> e.message
-                    e.message == "The original changed. Open it again." -> e.message
+                error = when (e.message) {
+                    "This photo needs a smaller export size.", "The original changed. Open it again." -> e.message
                     else -> "Couldn’t save the copy. Check free space and choose another location."
                 }
             } catch (_: Exception) {
                 error = "Couldn’t save this copy. Try a smaller size or a new location."
             } finally {
                 progress = null
+                // A completed copy does not depend on restoring the original URI grant.
+                if (source == null && !busy) opening?.let { load(it, restoring = true) }
             }
         }
     }
@@ -266,6 +339,8 @@ internal class PhotoSession(app: Application) : AndroidViewModel(app) {
         clearPreview()
         source = null
         supplied = null
+        opening = null
+        prepared = null
         started = false
         result = null
         notified = null

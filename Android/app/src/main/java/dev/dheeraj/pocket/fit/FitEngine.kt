@@ -107,6 +107,38 @@ internal object FitEngine {
         return result
     }
 
+    /**
+     * Encode only upright pixels, omitting source metadata. Retain one raster across quality trials.
+     * A borrowed master stays alive for resizes. Every other raster belongs to this method.
+     */
+    suspend fun measuredJpeg(
+        spec: FitSpec, start: Dimensions, master: Bitmap? = null, render: (Dimensions) -> Bitmap
+    ): FitBytes {
+        val job = currentCoroutineContext()
+        var frame: Bitmap? = null
+        fun release() {
+            if (frame !== master) frame?.recycle()
+            frame = null
+        }
+        try {
+            return FitSearch.find(spec, start) { size, quality ->
+                job.ensureActive()
+                if (size.w != frame?.width || size.h != frame?.height) {
+                    release()
+                    frame = render(size)
+                }
+                val buffer = TrialBuffer(spec.maxBytes)
+                if (!requireNotNull(frame).compress(Bitmap.CompressFormat.JPEG, quality, buffer)) {
+                    throw IOException("JPEG encoding failed.")
+                }
+                job.ensureActive()
+                buffer.finish()
+            }
+        } finally {
+            release()
+        }
+    }
+
     suspend fun prepare(resolver: ContentResolver, input: FitInput, spec: FitSpec): FitOutput {
         val job = currentCoroutineContext()
         job.ensureActive()
@@ -115,28 +147,10 @@ internal object FitEngine {
         val first = spec.startingSize(input.photo.size, budget)
         if (first.pixels > heap / 12) throw FitLimit("Use a smaller pixel size on this phone.")
         val source = inputRaster(resolver, input.photo, first, spec, budget)
-        var lastSize: Dimensions? = null
-        var frame: Bitmap? = null
         val initial = if (spec.fixed != null) first else first.limited(max(source.bitmap.width, source.bitmap.height))
         val encoded = try {
-            FitSearch.find(spec, initial) { dimensions, quality ->
-                job.ensureActive()
-                if (dimensions != lastSize) {
-                    frame?.recycle()
-                    frame = render(source, dimensions, spec)
-                    lastSize = dimensions
-                }
-                val buffer = TrialBuffer(spec.maxBytes)
-                // Encode only the upright sRGB raster. No EXIF, GPS, comments or source filename
-                // are passed to the encoder, including when the photo was already under the cap.
-                if (!requireNotNull(frame).compress(Bitmap.CompressFormat.JPEG, quality, buffer)) {
-                    throw IOException("JPEG encoding failed.")
-                }
-                job.ensureActive()
-                buffer.finish()
-            }
+            measuredJpeg(spec, initial) { render(source, it, spec) }
         } finally {
-            frame?.recycle()
             if (source.bitmap !== input.photo.preview) source.bitmap.recycle()
         }
         job.ensureActive()

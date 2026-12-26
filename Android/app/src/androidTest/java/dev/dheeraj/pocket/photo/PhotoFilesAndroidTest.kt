@@ -129,6 +129,23 @@ class PhotoFilesAndroidTest {
         assertTrue(folder.listFiles().orEmpty().none { it.extension == "part" })
     }
 
+    @Test fun missingOrDamagedPreparedPhotosNeverOverwriteADestination() = runBlocking {
+        photo(120, 90)
+        val source = PhotoFiles.open(resolver, uri("source"))
+        val original = file("source").readBytes()
+        val existing = byteArrayOf(1, 4, 8, 12)
+        file("previous").writeBytes(existing)
+        val ready = PhotoFiles.prepare(resolver, folder, source, PhotoRecipe(), ExportOptions(kb = 3)) {}
+        assertTrue(ready.bytes in 1..2_999)
+        assertTrue(runCatching { ready.deliver(resolver, folder, source.uri) }.isFailure)
+        assertTrue(file("source").readBytes().contentEquals(original))
+        ready.file(folder).writeBytes(byteArrayOf(1))
+        assertTrue(runCatching { ready.deliver(resolver, folder, uri("previous")) }.isFailure)
+        ready.release(folder)
+        assertTrue(runCatching { ready.deliver(resolver, folder, uri("previous")) }.isFailure)
+        assertTrue(file("previous").readBytes().contentEquals(existing))
+    }
+
     @Test fun sameUriIsRefusedBeforeWriting() = runBlocking {
         photo(320, 240)
         val source = PhotoFiles.open(resolver, uri("source"))
